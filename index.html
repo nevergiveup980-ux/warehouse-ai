@@ -407,8 +407,8 @@ img,video,canvas,svg{max-width:100%}
   <div class="carpetFilterGroup"><div class="carpetFilterLabel">Measure &amp; Length</div><div id="carpetQuickFilters" class="carpetQuickFilters"><button data-filter="FULL" onclick="setCarpetQuickFilter('FULL')">FULL</button><button data-filter="CAL" onclick="setCarpetQuickFilter('CAL')">CAL</button><button data-filter="TM" onclick="setCarpetQuickFilter('TM')">TM</button><button data-filter="UNDER15" onclick="setCarpetQuickFilter('UNDER15')">Under 15′</button><button data-filter="UNDER30" onclick="setCarpetQuickFilter('UNDER30')">Under 30′</button><button data-filter="UNDER50" onclick="setCarpetQuickFilter('UNDER50')">Under 50′</button></div></div>
   <div class="carpetFilterGroup"><div class="carpetFilterLabel">Rack Location</div><div id="carpetRackFilters" class="rackFilters"></div></div><div id="carpetCount" class="listCount"></div></div>
   <div id="carpetInventoryList" class="carpetInventoryCanvas"></div>
-  <div class="card"><h2>REM / Remnant Archive</h2><div class="meta">Removed from normal carpet inventory and traceable at the store.</div><div id="ramList"></div></div>
-  <div class="card"><h2>Digital Cutting Log</h2><div id="cuttingLogList"></div></div>
+  <div class="card"><h2>REM / Remnant Archive</h2><div class="meta">Removed from normal carpet inventory and traceable at the store.</div><div class="listToolbar"><input id="remnantFilter" type="search" aria-label="Search REM archive" placeholder="Search REM number, source roll, product, colour or PO..." oninput="renderRemnantArchive()"></div><div id="ramList"></div></div>
+  <div class="card"><h2>Digital Cutting Log</h2><div class="listToolbar"><input id="cuttingLogFilter" type="search" aria-label="Search cutting log" placeholder="Search roll, PO, customer, product or colour..." oninput="renderCuttingLog()"></div><div id="cuttingLogList"></div></div>
 </section>
 
 <section id="carpetDetail" class="page hidden">
@@ -450,7 +450,7 @@ img,video,canvas,svg{max-width:100%}
 <section id="products" class="page hidden">
 <div class="card"><button class="back" onclick="showPage('home')">‹ Back</button><h2>Products</h2>
 <div class="actions"><button class="green" onclick="newProduct()">＋ New Product</button><button class="purple" onclick="scanNewProduct()">📷 Scan New Product</button><button onclick="showPage('search')">Search Products</button><button class="purple" onclick="openGeneralTagCenter()">🏷️ Tag Center</button></div></div>
-<div id="productsList" class="card"></div>
+<div class="card"><div class="listToolbar"><input id="productsFilter" type="search" aria-label="Search products" placeholder="Search product, colour, SKU or supplier..." oninput="renderProducts()"></div><div id="productsList"></div></div>
 </section>
 
 <section id="inventory" class="page hidden">
@@ -2846,7 +2846,11 @@ function isRollCarpetProduct(product){
  const category=String(product?.category||'').trim().toLowerCase();
  return unit==='1/16_IN'||['carpet','broadloom','carpet roll','roll carpet'].includes(category);
 }
-function renderProducts(){const a=loadMasters().filter(p=>!isRollCarpetProduct(p));$('productsList').innerHTML=a.length?a.map(productCard).join(''):'<div class="empty">No general products yet.</div>'}
+function renderProducts(){
+ const matches=warehouseSearch($('productsFilter')?.value);
+ const a=loadMasters().filter(p=>!isRollCarpetProduct(p)&&productSearchMatches(p,matches));
+ $('productsList').innerHTML=a.length?a.map(productCard).join(''):'<div class="empty">No matching general products.</div>';
+}
 let managedProductId=null, editingInventoryRecordId=null;
 function openInventoryManager(masterId){managedProductId=masterId;renderInventoryManager();showPage('inventoryManager')}
 function renderInventoryManager(){
@@ -3204,12 +3208,46 @@ function openInventoryProductDetail(masterId){
  try{openInventoryManager(inventoryCanonicalProductId(masterId))}
  catch(error){console.error('[Inventory] Could not open listed product',error);alert('Inventory detail could not open. No stock was changed. Please report this error.')}
 }
-function inventorySearchKey(value){return normKey(value).replace(/\bblocer\b/g,'blocker').replace(/\bplatnium\b/g,'platinum').replace(/\bheatherchoice\b/g,'heather choice')}
+function inventorySearchKey(value){return normalizeText(value).toLowerCase().replace(/\bblocer\b/g,'blocker').replace(/\bplatnium\b/g,'platinum').replace(/\bheatherchoice\b/g,'heather choice')}
+// Search only: never use partial matches to select a stock record, label or QR target.
+function warehouseSearch(query){
+ const text=inventorySearchKey(query);
+ const compact=value=>String(value??'').toLowerCase().replace(/[\s_./\-\u2010-\u2015\u2212]/g,'');
+ const code=compact(text);
+ return (fields,identifiers=[])=>!text||
+  inventorySearchKey([...fields,...identifiers].join(' ')).includes(text)||
+  (!!code&&identifiers.some(value=>compact(value).includes(code)));
+}
+function productSearchFields(x){return [x.name,x.brand,x.series,x.color,x.colour,x.category,x.notes,x.length,x.width,x.thickness,x.supplier,x.customer]}
+function productSearchCodes(x){return [x.id,x.sku,x.colorCode,x.colourCode,x.location,x.inventoryPo,x.lotNumber]}
+function productSearchMatches(x,matches){return matches(productSearchFields(x),productSearchCodes(x))}
+function inventoryRecordSearchMatches(r,m,matches){
+ return matches([...productSearchFields(m),r.locationType,r.quantity,r.unit,r.notes,r.customer,r.supplier,r.color,r.colour],
+  [...productSearchCodes(m),r.location,r.lotNumber,r.poNumber,r.roll,r.manufacturerRoll,r.colorCode,r.colourCode,r.inventoryId]);
+}
+function operationSearchFields(x){
+ return [x.date,x.time,x.type,x.status,x.itemStatus,x.inventoryMode,x.operator,x.source,x.customer,x.supplier,x.product,x.collection,x.color,x.colour,x.notes,x.quantity,x.unit];
+}
+function operationSearchCodes(x){return [x.po,x.poNumber,x.roll,x.manufacturerRoll,x.lot,x.location,x.toLocation,x.colorCode,x.colourCode]}
+function operationSearchMatches(x,matches){
+ const items=Array.isArray(x.items)?x.items.filter(Boolean):[];
+ return matches([...operationSearchFields(x),...items.flatMap(operationSearchFields)],
+  [...operationSearchCodes(x),...items.flatMap(operationSearchCodes)]);
+}
+function cutSearchMatches(x,matches){
+ return matches([x.date,x.time,x.collection,x.product,x.color,x.colour,x.customer,x.supplier,x.operator,x.notes,x.cutLength,x.remainingLength,x.returnReason],
+  [x.roll,x.sourceRoll,x.returnedChildRoll,x.manufacturerRoll,x.po,x.poNumber,x.location,x.lot,x.colorCode,x.colourCode]);
+}
+function remnantDisplayNo(x){return String(x.ramNo||'').replace(/^RAM-/i,'REM-')}
+function remnantSearchMatches(x,matches){
+ return matches([x.collection,x.product,x.color,x.colour,x.customer,x.supplier,x.status,x.notes],
+  [remnantDisplayNo(x),x.ramNo,x.sourceRoll,x.manufacturerRoll,x.po,x.poNumber,x.lot,x.location,x.colorCode,x.colourCode]);
+}
 function renderInventory(){
  // Read-only browsing: no inventory reconciliation during rendering.
- const q=inventorySearchKey($('inventoryFilter')?.value||''),masters=loadMasters();
+ const matches=warehouseSearch($('inventoryFilter')?.value),masters=loadMasters();
  let rows=loadInventoryRecords().filter(isCurrentGeneralInventoryRecord).map(r=>({r,m:inventoryProductForRecord(r,masters)}));
- if(q)rows=rows.filter(x=>inventorySearchKey([x.m.name,x.m.brand,x.m.series,x.m.color,x.m.sku,x.m.category,x.r.location,x.r.lotNumber,x.r.poNumber,x.r.notes].join(' ')).includes(q));
+ rows=rows.filter(({r,m})=>inventoryRecordSearchMatches(r,m,matches));
  rows.sort((a,b)=>String(a.r.location||'').localeCompare(String(b.r.location||''),undefined,{numeric:true})||String(a.m.name||'').localeCompare(String(b.m.name||'')));
  if($('inventoryCount'))$('inventoryCount').textContent=`${rows.length} inventory record${rows.length===1?'':'s'} · sorted by location`;
  $('inventoryList').innerHTML=rows.length?rows.map(({r,m})=>{const pending=!!r.quantityPending,qty=Number(r.quantity||0),low=!pending&&qty<=30,status=pending?'':low?'low':'';const product=esc(m.name||'Unknown Product'),colour=esc(m.color||'');return `<button class="compactRow ${low?'lowStock':''}" onclick='openInventoryProductDetail(${inventoryRecordJsRef({id:r.masterId})})'><div class="compactMain"><div class="compactTitle"><span class="compactStatus ${status}"></span>${colour||product}</div><div class="compactSub">${colour?product:'Tap for details'}${pending?' · PHYSICAL COUNT REQUIRED':low?' · LOW STOCK':''}</div></div><div class="compactRight"><div class="compactQty">${pending?'COUNT':qty}</div><span class="compactUnit">${pending?'PENDING':esc(r.unit||'')}</span><div class="compactLoc">📍 ${esc(r.location||'No location')}</div></div></button>`}).join(''):'<div class="empty">No matching inventory records.</div>'
@@ -3221,28 +3259,30 @@ let activeOperationsExactIds=null;
 function openOperationSearchResult(id){const x=operationRecords().find(r=>Number(r.id)===Number(id));if(!x)return;activeOperationsDate=x.date||todayISO();activeOperationsExactIds=[Number(x.id)];operationsStatusFilter='All';showPage('operationsDay');renderOperationsDay()}
 function openCutSearchResult(roll){const x=carpetRecords().find(r=>normKey(r.roll)===normKey(roll));if(x)openCarpetDetail(x.id);else showPage('carpetInventory')}
 function parseSmartSearch(value){const q=normKey(value),underMatch=q.match(/(?:under|below|less\s+than|小于|低于)\s*(\d+(?:\.\d+)?)/),under=underMatch?Number(underMatch[1]):null,measure=(q.match(/\b(full|cal|tm)\b/)||[])[1]?.toUpperCase()||'',lowCarpet=(q.includes('low stock')||q.includes('true measure')||q.includes('低库存'))&&(q.includes('carpet')||q.includes('roll')||q.includes('地毯')),operationStatus=q.includes('in progress')?'In Progress':q.includes('completed')||q.includes('complete')?'Completed':q.includes('waiting')?'Waiting':'',operationType=q.includes('pickup')?'pickup':q.includes('cutting')||q.includes('carpet cut')?'cutting':q.includes('receiving')||q.includes('receive')?'receiving':q.includes('transfer')?'transfer':q.includes('shipping')||q.includes('ship')?'shipping':q.includes('return')?'return':'',carpetScope=under!==null||!!measure||lowCarpet,operationScope=!!operationStatus||!!operationType,scope=carpetScope?'carpet':operationScope?'operation':'all';let residual=q.replace(/(?:under|below|less\s+than|小于|低于)\s*\d+(?:\.\d+)?/g,' ').replace(/\b(full|cal|tm)\b/g,' ').replace(/\b(low\s+stock|true\s+measure|carpet|carpets|roll|rolls|ft|feet|foot)\b/g,' ').replace(/\b(in\s+progress|completed|complete|waiting|pickup|cutting|receiving|receive|transfer|shipping|ship|return|operation|operations|work)\b/g,' ').replace(/\s+/g,' ').trim();const terms=residual.split(' ').filter(Boolean);return {scope,under,measure,lowCarpet,operationStatus,operationType,terms}}
-function smartTermsMatch(intent,values){const hay=normKey(Array.isArray(values)?values.join(' '):values);return intent.terms.every(term=>hay.includes(term))}
-function smartCarpetMatch(intent,x){const length=Number(x.length||0),knownLength=length>0;if(intent.under!==null&&(!knownLength||length>intent.under))return false;const measure=String(x.measure||'').toUpperCase();if(intent.measure==='CAL'&&!measure.startsWith('CAL'))return false;if(intent.measure&&intent.measure!=='CAL'&&measure!==intent.measure)return false;if(intent.lowCarpet&&!(knownLength&&length<=50&&x.status!=='Used Up'&&measure.startsWith('CAL')))return false;return smartTermsMatch(intent,[x.roll,x.sourceRoll,x.manufacturerRoll,x.lot,x.collection,x.colour,x.location,x.po,x.supplier,x.status,x.measure,x.reviewNote])}
-function smartOperationMatch(intent,x){if(intent.operationStatus&&x.status!==intent.operationStatus)return false;const type=normKey(x.type);if(intent.operationType&&!type.includes(intent.operationType))return false;return smartTermsMatch(intent,[x.date,x.time,x.type,x.status,x.inventoryMode,x.operator,x.source,x.po,x.customer,x.supplier,x.product,x.collection,x.colour,x.lot,x.roll,x.location,x.notes,JSON.stringify(x.items||[])])}
+
+function smartCarpetMatch(intent,x){const length=Number(x.length||0),knownLength=length>0;if(intent.under!==null&&(!knownLength||length>intent.under))return false;const measure=String(x.measure||'').toUpperCase();if(intent.measure==='CAL'&&!measure.startsWith('CAL'))return false;if(intent.measure&&intent.measure!=='CAL'&&measure!==intent.measure)return false;if(intent.lowCarpet&&!(knownLength&&length<=50&&x.status!=='Used Up'&&measure.startsWith('CAL')))return false;return intent.terms.every(term=>carpetSearchMatches(x,warehouseSearch(term)))}
+function smartOperationMatch(intent,x){if(intent.operationStatus&&x.status!==intent.operationStatus)return false;const type=normKey(x.type);if(intent.operationType&&!type.includes(intent.operationType))return false;return intent.terms.every(term=>operationSearchMatches(x,warehouseSearch(term)))}
 function renderSearch(){
  // Read-only browsing: no inventory reconciliation during rendering.
  const input=$('query'),raw=input?.value||'',q=normKey(raw),intent=parseSmartSearch(raw);if($('homeGlobalQuery'))$('homeGlobalQuery').value=raw;if(!q){$('globalSearchCount').textContent='';$('searchList').innerHTML='<div class="empty">Enter any roll number, product, colour, PO, customer, supplier, LOT, SKU, rack or note.</div>';return}
- const has=x=>normKey(x).includes(q),masters=loadMasters(),inventory=loadInventoryRecords(),carpets=carpetRecords().filter(x=>!['Split to RAM','Split to REM'].includes(x.status)),ops=operationRecords(),orders=load(ODB),special=load(SPODB),cuts=cuttingRecords(),receiving=load(RCVDB);
- const productResults=intent.scope==='all'?masters.filter(x=>has([x.id,x.name,x.brand,x.series,x.color,x.sku,x.category,x.notes,x.length,x.width,x.thickness].join(' '))).map(x=>globalResult(`${x.name||'Unnamed product'}${x.color?' · '+x.color:''}`,[x.sku?'SKU '+x.sku:'',x.brand,x.series,x.category].filter(Boolean).join(' · '),`editItem('${String(x.id).replace(/'/g,'')}')`)):[];
- const matchedInventory=intent.scope==='all'?inventory.map(r=>({r,m:inventoryProductForRecord(r,masters)})).filter(({r,m})=>has([m.id,m.name,m.brand,m.series,m.color,m.sku,m.category,r.locationType,r.location,r.quantity,r.unit,r.lotNumber,r.poNumber,r.notes].join(' '))):[];
+ const has=warehouseSearch(raw),masters=loadMasters(),inventory=loadInventoryRecords(),carpets=carpetRecords().filter(x=>!['Split to RAM','Split to REM'].includes(x.status)),ops=operationRecords(),orders=load(ODB),special=load(SPODB),cuts=cuttingRecords(),receiving=load(RCVDB);
+ const productResults=intent.scope==='all'?masters.filter(x=>productSearchMatches(x,has)).map(x=>globalResult(`${x.name||'Unnamed product'}${x.color?' · '+x.color:''}`,[x.sku?'SKU '+x.sku:'',x.brand,x.series,x.category].filter(Boolean).join(' · '),`editItem('${String(x.id).replace(/'/g,'')}')`)):[];
+ const matchedInventory=intent.scope==='all'?inventory.map(r=>({r,m:inventoryProductForRecord(r,masters)})).filter(({r,m})=>inventoryRecordSearchMatches(r,m,has)):[];
  const inventoryResults=matchedInventory.filter(({r})=>isCurrentGeneralInventoryRecord(r)).map(({r,m})=>globalResult(`${m.name||'Unknown product'}${m.color?' · '+m.color:''}`,`${r.quantity||0} ${r.unit||''} · ${r.location||'No location'}${r.lotNumber?' · Lot '+r.lotNumber:''}`,`openInventoryDetail(${inventoryRecordJsRef(r)})`));
  const stagedInventoryResults=matchedInventory.filter(({r})=>!isExternalInventoryRecord(r)&&isCustomerOrderInventoryRecord(r)).map(({r,m})=>globalResult(`PO ${r.poNumber||'—'} · ${m.name||'Unknown product'}${m.color?' · '+m.color:''}`,`${r.quantity||0} ${r.unit||''} staged at ${r.location||'No location'} · Reserved for customer order`,`openInventoryDetail(${inventoryRecordJsRef(r)})`));
- const exactRollQuery=window.WarehouseCloudOnly?.rollQuery(q);
- const directlyMatchedCarpets=exactRollQuery?carpets.filter(x=>carpetSearchMatches(x,q)):carpets.filter(x=>intent.scope==='carpet'?smartCarpetMatch(intent,x):intent.scope==='all'&&has([x.roll,x.sourceRoll,x.manufacturerRoll,x.lot,x.collection,x.colour,x.location,x.po,x.supplier,x.status,x.measure,x.reviewNote].join(' ')));
- const relatedRollKeys=new Set();if(intent.scope==='all'){ops.filter(x=>has([x.po,x.customer,x.supplier,x.product,x.collection,x.colour,x.roll,x.notes,JSON.stringify(x.items||[])].join(' '))).forEach(x=>{[x.roll,...(x.items||[]).map(i=>i.roll)].filter(Boolean).forEach(r=>relatedRollKeys.add(normKey(r)))});cuts.filter(x=>has([x.po,x.customer,x.roll,x.collection,x.colour,x.notes].join(' '))).forEach(x=>x.roll&&relatedRollKeys.add(normKey(x.roll)));carpets.forEach(x=>{if(relatedRollKeys.has(normKey(x.roll))||relatedRollKeys.has(normKey(x.sourceRoll))){relatedRollKeys.add(normKey(x.roll));if(x.sourceRoll)relatedRollKeys.add(normKey(x.sourceRoll))}})}
- const carpetMatches=[...directlyMatchedCarpets,...(exactRollQuery?[]:carpets.filter(x=>relatedRollKeys.has(normKey(x.roll))||relatedRollKeys.has(normKey(x.sourceRoll))))].filter((x,i,a)=>a.findIndex(y=>Number(y.id)===Number(x.id))===i);
+ // A roll-like lookup must not fan out to siblings via historic source relationships.
+ const rollLookup=/^(?:rc)?\d{3,}$/i.test(q.replace(/[\s_./\-\u2010-\u2015\u2212]/g,''));
+ const directlyMatchedCarpets=carpets.filter(x=>intent.scope==='carpet'?smartCarpetMatch(intent,x):intent.scope==='all'&&carpetSearchMatches(x,has));
+ const relatedRollKeys=new Set();if(intent.scope==='all'&&!rollLookup){ops.filter(x=>operationSearchMatches(x,has)).forEach(x=>{[x.roll,...(x.items||[]).map(i=>i.roll)].filter(Boolean).forEach(r=>relatedRollKeys.add(normKey(r)))});cuts.filter(x=>cutSearchMatches(x,has)).forEach(x=>x.roll&&relatedRollKeys.add(normKey(x.roll)));carpets.forEach(x=>{if(relatedRollKeys.has(normKey(x.roll))||relatedRollKeys.has(normKey(x.sourceRoll))){relatedRollKeys.add(normKey(x.roll));if(x.sourceRoll)relatedRollKeys.add(normKey(x.sourceRoll))}})}
+ const carpetMatches=[...directlyMatchedCarpets,...carpets.filter(x=>relatedRollKeys.has(normKey(x.roll))||relatedRollKeys.has(normKey(x.sourceRoll)))].filter((x,i,a)=>a.findIndex(y=>Number(y.id)===Number(x.id))===i);
  const carpetResults=carpetMatches.map(x=>globalResult(`Roll ${x.roll} · ${x.colour||'No colour'}`,`${x.collection||'Unnamed carpet'} · ${feetLabel(x.length)} · ${x.location||'No rack'} · ${x.measure||'—'}`,`openCarpetDetail(${Number(x.id)})`));
- const operationResults=ops.filter(x=>intent.scope==='operation'?smartOperationMatch(intent,x):intent.scope==='all'&&has([x.date,x.time,x.type,x.status,x.inventoryMode,x.operator,x.source,x.po,x.customer,x.supplier,x.product,x.collection,x.colour,x.lot,x.roll,x.location,x.notes,JSON.stringify(x.items||[])].join(' '))).map(x=>globalResult(`${x.type||'Operation'} · ${x.status||'Waiting'}`,[x.date,x.po?'PO '+x.po:'',x.roll?'Roll '+x.roll:'',x.manufacturerRoll?'MFG '+x.manufacturerRoll:'',x.collection||x.product,x.colour,x.customer,x.supplier].filter(Boolean).join(' · '),`openOperationSearchResult(${Number(x.id)})`));
- const orderResults=intent.scope==='all'?orders.filter(x=>has([x.date,x.type,x.customer,x.salesperson,x.poNumber,x.soNumber,x.product,x.quantity,x.unit,x.location,x.handledBy,x.notes].join(' '))).map(x=>globalResult(`${x.customer||'Unnamed customer'} · ${x.product||'Order'}`,[x.poNumber?'PO '+x.poNumber:'',x.soNumber?'SO '+x.soNumber:'',x.location,x.date].filter(Boolean).join(' · '),`editCustomerOrder(${Number(x.id)})`)):[];
- const specialResults=intent.scope==='all'?special.filter(x=>has([x.customer,x.po,x.supplier,x.product,x.color,x.quantity,x.unit,x.location,x.notes,x.status].join(' '))).map(x=>globalResult(`${x.customer||'Unnamed customer'} · ${x.product||'Special order'}`,[x.po?'PO '+x.po:'',x.supplier,x.color,x.location,x.status].filter(Boolean).join(' · '),`editSpecialOrder(${Number(x.id)})`)):[];
- const cutResults=intent.scope==='all'?cuts.filter(x=>has([x.date,x.time,x.roll,x.collection,x.colour,x.po,x.customer,x.operator,x.notes,x.cutLength,x.remainingLength].join(' '))).map(x=>globalResult(`Roll ${x.roll} · Cut ${feetLabel(x.cutLength)}`,[x.date,x.po?'PO '+x.po:'',x.collection,x.colour,feetLabel(x.remainingLength)+' remaining'].filter(Boolean).join(' · '),`openCutSearchResult('${String(x.roll).replace(/'/g,'')}')`)):[];
- const receivingResults=intent.scope==='all'?receiving.filter(x=>has([x.date,x.status,x.product,x.supplier,x.poNumber,x.location,x.driver,x.truck,x.notes,x.quantity,x.unit].join(' '))).map(x=>globalResult(`${x.product||'Receiving'} · ${x.status||'Waiting'}`,[x.date,x.supplier,x.poNumber?'PO '+x.poNumber:'',x.location].filter(Boolean).join(' · '),`showPage('receivingHub')`)):[];
- const groups=[['Carpet Inventory','🟩',carpetResults],['General Inventory','📋',inventoryResults],['Customer Order / Staged Inventory','🚚',stagedInventoryResults],['Product Master','📦',productResults],['Operations','🛠️',operationResults],['Customer Orders','🚚',orderResults],['Special Orders','🏷️',specialResults],['Cutting History','✂️',cutResults],['Receiving','📥',receivingResults]],total=groups.reduce((s,g)=>s+g[2].length,0);$('globalSearchCount').textContent=`${total} result(s) across Warehouse OS`;$('searchList').innerHTML=total?groups.map(g=>globalGroup(...g)).join(''):'<div class="empty">No matches anywhere in Warehouse OS.</div>';
+ const operationResults=ops.filter(x=>intent.scope==='operation'?smartOperationMatch(intent,x):intent.scope==='all'&&operationSearchMatches(x,has)).map(x=>globalResult(`${x.type||'Operation'} · ${x.status||'Waiting'}`,[x.date,x.po?'PO '+x.po:'',x.roll?'Roll '+x.roll:'',x.manufacturerRoll?'MFG '+x.manufacturerRoll:'',x.collection||x.product,x.colour,x.customer,x.supplier].filter(Boolean).join(' · '),`openOperationSearchResult(${Number(x.id)})`));
+ const orderResults=intent.scope==='all'?orders.filter(x=>has([x.date,x.type,x.customer,x.salesperson,x.product,x.quantity,x.unit,x.handledBy,x.notes],[x.poNumber,x.soNumber,x.location,x.roll,x.manufacturerRoll])).map(x=>globalResult(`${x.customer||'Unnamed customer'} · ${x.product||'Order'}`,[x.poNumber?'PO '+x.poNumber:'',x.soNumber?'SO '+x.soNumber:'',x.location,x.date].filter(Boolean).join(' · '),`editCustomerOrder(${Number(x.id)})`)):[];
+ const specialResults=intent.scope==='all'?special.filter(x=>has([x.customer,x.supplier,x.product,x.color,x.quantity,x.unit,x.notes,x.status],[x.po,x.location,x.roll,x.manufacturerRoll])).map(x=>globalResult(`${x.customer||'Unnamed customer'} · ${x.product||'Special order'}`,[x.po?'PO '+x.po:'',x.supplier,x.color,x.location,x.status].filter(Boolean).join(' · '),`editSpecialOrder(${Number(x.id)})`)):[];
+ const cutResults=intent.scope==='all'?cuts.filter(x=>cutSearchMatches(x,has)).map(x=>globalResult(`Roll ${x.roll} · Cut ${feetLabel(x.cutLength)}`,[x.date,x.po?'PO '+x.po:'',x.collection,x.colour,feetLabel(x.remainingLength)+' remaining'].filter(Boolean).join(' · '),`openCutSearchResult('${String(x.roll).replace(/'/g,'')}')`)):[];
+ const receivingResults=intent.scope==='all'?receiving.filter(x=>has([x.date,x.status,x.product,x.supplier,x.driver,x.truck,x.notes,x.quantity,x.unit],[x.poNumber,x.location,x.roll,x.manufacturerRoll])).map(x=>globalResult(`${x.product||'Receiving'} · ${x.status||'Waiting'}`,[x.date,x.supplier,x.poNumber?'PO '+x.poNumber:'',x.location].filter(Boolean).join(' · '),`showPage('receivingHub')`)):[];
+ const remnantResults=intent.scope==='all'?load(RAMDB).filter(x=>remnantSearchMatches(x,has)).map(x=>globalResult(remnantDisplayNo(x),[x.collection,x.colour,x.sourceRoll,x.location].filter(Boolean).join(' · '),'openRemnantSearchResults()')):[];
+ const groups=[['Carpet Inventory','🟩',carpetResults],['General Inventory','📋',inventoryResults],['Customer Order / Staged Inventory','🚚',stagedInventoryResults],['Product Master','📦',productResults],['Operations','🛠️',operationResults],['Customer Orders','🚚',orderResults],['Special Orders','🏷️',specialResults],['Cutting History','✂️',cutResults],['REM Archive','🧩',remnantResults],['Receiving','📥',receivingResults]],total=groups.reduce((s,g)=>s+g[2].length,0);$('globalSearchCount').textContent=`${total} result(s) across Warehouse OS`;$('searchList').innerHTML=total?groups.map(g=>globalGroup(...g)).join(''):'<div class="empty">No matches anywhere in Warehouse OS.</div>';
 }
 function refreshProducts(){$('productList').innerHTML=loadMasters().map(x=>`<option value="${esc(productDisplayLabel(x))}"></option>`).join('')}
 function scanContext(){if(aiScanContext)return aiScanContext;try{aiScanContext=JSON.parse(sessionStorage.getItem(AISCANCTX)||'null')}catch{aiScanContext=null}return aiScanContext}
@@ -3743,7 +3783,7 @@ function updateOperationForm(){
 }
 function updateOperationSaveButton(){const button=$('operationSaveButton');if(!button)return;const completed=['Partial','Completed'].includes($('operationStatus').value),stock=operationItemsDraft.some(x=>x.inventoryMode==='Stock')||$('operationLineInventoryMode')?.value==='Stock'||$('operationInventoryMode')?.value==='Stock';button.textContent=completed?(stock?'Complete & Apply Stock':'Complete Work'):'Save Work'}
 function renderOperationsDays(){
- const q=normKey(($('operationsFilter')||{}).value||''),rows=operationRecords().filter(x=>!q||normKey([x.date,x.time,x.status,x.type,x.po,x.customer,x.supplier,x.product,x.collection,x.colour,x.lot,x.roll,x.location,x.notes,JSON.stringify(x.items||[])].join(' ')).includes(q));
+ const matches=warehouseSearch($('operationsFilter')?.value),rows=operationRecords().filter(x=>operationSearchMatches(x,matches));
  const groups={};rows.forEach(x=>(groups[x.date]??=[]).push(x));const dates=Object.keys(groups).sort().reverse();
  if($('operationsCount'))$('operationsCount').textContent=`${dates.length} day(s) · ${rows.length} work record(s)`;
  if(!$('operationsDaysList'))return;
@@ -4195,10 +4235,10 @@ function carpetCardHTML(x,all,dupes){const measure=String(x.measure||'').toUpper
 function carpetListHTML(rows,all,dupes){return `<div class="carpetListWrap"><table class="carpetListTable"><thead><tr><th>Roll</th><th>Product / Colour</th><th>Size</th><th>Rack</th><th>Measure</th><th>Status</th><th>MFG Roll</th><th>Attention</th><th>Actions</th></tr></thead><tbody>${rows.map(x=>{const issues=carpetDataIssues(x,all,dupes),known=Number(x.length)>0,warehouseActive=isCarpetWarehouseActive(x),need=warehouseActive&&known&&Number(x.length)<=50&&String(x.measure||'').toUpperCase().startsWith('CAL');return `<tr><td class="rollCell"><button onclick="openCarpetDetail(${Number(x.id)})">${esc(x.roll)}</button></td><td><b>${esc(x.collection||'Unnamed')}</b><br><span class="meta">${esc(x.colour||'—')}${x.lot?' · Lot '+esc(x.lot):''}</span></td><td>${known?`${esc(x.width||'12')} × ${feetLabel(x.length)}`:'Pending'}</td><td><button onclick="setCarpetRackFilter('${esc(x.location||'Unassigned')}')">${esc(x.location||'—')}</button></td><td><span class="measureBadge ${String(x.measure||'').toUpperCase().startsWith('CAL')?'cal':''}">${esc(x.measure||'—')}</span></td><td>${esc(x.status||'—')}</td><td>${esc(cleanManufacturerRoll(x.manufacturerRoll)||'—')}</td><td>${need?'<span class="workBadge danger">NEED TM</span>':''}${issues.slice(0,2).map(i=>`<span class="dataIssueBadge ${i.type||''}">${i.label}</span>`).join('')}</td><td><div class="rowActions">${warehouseActive?`<button onclick="showCarpetLocate(${Number(x.id)})">Locate</button>`:`<button disabled>External</button>`}${known&&warehouseActive?`<button class="green" onclick="startCarpetCut('${esc(x.roll)}',${Number(x.id)})">Cut</button>`:''}<button onclick="openCarpetDetail(${Number(x.id)})">Open</button></div></td></tr>`}).join('')}</tbody></table></div>`}
 function carpetInventoryMapHTML(rows){const groups={};rows.forEach(x=>{const rack=String(x.location||'Unassigned').trim()||'Unassigned';(groups[rack]||(groups[rack]=[])).push(x)});const known=new Set([...Object.keys(groups),...'2A 2B 2C 3A 3B 3C 3D 4A 4B 4C 4D 5A 5B 5C 6A 6B 6C 6D 7A 7B 7C 7D 11B 12B 12C 12D'.split(' ')]);return `<div class="inventoryRackGrid">${[...known].sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})).map(r=>{const items=groups[r]||[],cap=carpetRackCapacity(r),state=items.length===0?'empty':carpetRackState(items.length,cap)||'empty';return `<button class="inventoryRackCard ${state}" onclick="setCarpetRackFilter('${esc(r)}')"><b>${esc(r)}</b><span>${items.length}${cap?' / '+cap:''} roll(s)</span><small>${items.slice(0,4).map(x=>esc(x.roll)).join(' · ')||'No active rolls'}${items.length>4?' · +'+(items.length-4):''}</small></button>`}).join('')}</div>`}
 
-function carpetSearchMatches(row,query){
- const cloud=window.WarehouseCloudOnly;
- if(cloud?.rollQuery(query))return cloud.matchesRoll(row,query);
- return normKey([row.roll,row.manufacturerRoll,row.lot,row.collection,row.colour,row.location,row.po,row.status,row.measure].join(' ')).includes(query);
+function carpetSearchMatches(row,matches){
+ // Current roll discovery must not treat a historical source roll as the current ID.
+ return matches([row.collection,row.product,row.color,row.colour,row.status,row.measure,row.customer,row.supplier,row.reviewNote,row.notes],
+  [row.roll,row.manufacturerRoll,row.lot,row.location,row.po,row.poNumber,row.colorCode,row.colourCode]);
 }
 function renderCarpetInventory(){
  if(window.RUNLU_CLOUD_ONLY&&cloudOnlySnapshot?.status!=='ready'){
@@ -4206,7 +4246,7 @@ function renderCarpetInventory(){
   for(const id of ['carpetStats','carpetRackFilters','carpetCount','carpetInventoryList','cuttingLogList','ramList'])$(id).textContent='';
   return;
  }
- const snapshot=carpetRecords(),snapshotDupes=carpetDuplicateKeys(snapshot),all=snapshot.filter(x=>!['Split to RAM','Split to REM'].includes(x.status)),q=normKey(($('carpetFilter')||{}).value||'');let rows=all.filter(x=>carpetMatchesQuickFilter(x,snapshot,snapshotDupes)).filter(x=>!carpetRackFilter||normKey(x.location)===normKey(carpetRackFilter)).filter(x=>!q||carpetSearchMatches(x,q));rows=sortCarpetRows(rows,snapshot,snapshotDupes);
+ const snapshot=carpetRecords(),snapshotDupes=carpetDuplicateKeys(snapshot),all=snapshot.filter(x=>!['Split to RAM','Split to REM'].includes(x.status)),matches=warehouseSearch($('carpetFilter')?.value);let rows=all.filter(x=>carpetMatchesQuickFilter(x,snapshot,snapshotDupes)).filter(x=>!carpetRackFilter||normKey(x.location)===normKey(carpetRackFilter)).filter(x=>carpetSearchMatches(x,matches));rows=sortCarpetRows(rows,snapshot,snapshotDupes);
  document.querySelectorAll('#carpetQuickFilters button,#carpetStatusFilters button,#carpetQualityFilters button').forEach(b=>{const selected=b.dataset.filter===carpetQuickFilter;b.classList.toggle('active',selected);b.setAttribute('aria-pressed',String(selected))});
  if($('carpetTotalBanner'))$('carpetTotalBanner').innerHTML=`<b>${all.length}</b> total carpet rolls · <b>${rows.length}</b> shown${carpetRackFilter?' · Rack '+esc(carpetRackFilter):''}`;
  const active=all.filter(isCarpetWarehouseActive),needTM=active.filter(x=>Number(x.length)>0&&Number(x.length)<=50&&String(x.measure||'').toUpperCase().startsWith('CAL')),under50=active.filter(x=>Number(x.length)>0&&Number(x.length)<=50),rackGroups={};active.forEach(x=>{const r=String(x.location||'Unassigned').trim()||'Unassigned';rackGroups[r]=(rackGroups[r]||0)+1});const available=Object.entries(rackGroups).filter(([r,c])=>{const cap=carpetRackCapacity(r);return cap&&c<cap}).length;
@@ -4214,8 +4254,24 @@ function renderCarpetInventory(){
  const rackNames=Object.keys(rackGroups).sort((a,b)=>a.localeCompare(b,undefined,{numeric:true}));if($('carpetRackFilters'))$('carpetRackFilters').innerHTML=rackNames.map(r=>{const c=rackGroups[r],cap=carpetRackCapacity(r),state=carpetRackState(c,cap);return `<button class="rackFilter ${carpetRackFilter===r?'active':''}" onclick="setCarpetRackFilter('${esc(r)}')"><span class="rackDot ${state}"></span>${esc(r)} (${c}${cap?'/'+cap:''})</button>`}).join('');
  if($('carpetCount'))$('carpetCount').textContent=`${rows.length} roll(s) shown${carpetRackFilter?' · Rack '+carpetRackFilter:''}`;
  document.querySelectorAll('#carpetViewSwitch button').forEach(b=>b.classList.toggle('active',b.dataset.view===carpetViewMode));if($('carpetSort'))$('carpetSort').value=carpetSortMode;if($('carpetViewHint'))$('carpetViewHint').textContent=carpetViewMode==='list'?'List view: scan many records, compare fields and open a roll quickly.':carpetViewMode==='card'?'Card view: see key details and perform common roll actions.':'Map view: browse rack capacity and filter the inventory by location.';if($('carpetInventoryList'))$('carpetInventoryList').innerHTML=rows.length?(carpetViewMode==='list'?carpetListHTML(rows,all,dupes):carpetViewMode==='map'?carpetInventoryMapHTML(rows):rows.map(x=>carpetCardHTML(x,all,dupes)).join('')):'<div class="empty">No carpet rolls match this search or filter.</div>';
- const cuts=cuttingRecords();if($('cuttingLogList'))$('cuttingLogList').innerHTML=cuts.length?cuts.slice(0,100).map(c=>`<div class="item"><div class="name">Roll ${esc(c.roll)} — Requested ${feetLabel(c.requestedCutLength??c.cutLength)}${c.actualCutLength?` · Actual ${feetLabel(c.actualCutLength)}`:''}${c.returnedToStock?' · RETURNED AS '+esc(c.returnedChildRoll):''}</div><div class="meta">${esc(c.date)} ${esc(c.time||'')} · ${esc(c.collection||'')} ${esc(c.colour||'')} · PO ${esc(c.po||'—')}${c.allowanceInches?` · ${c.allowanceInches}″ allowance`:''}<br>${feetLabel(c.beforeLength)} → <b>${feetLabel(c.remainingLength)} remaining</b> · ${esc(c.operator||'')}${c.returnedToStock?`<br>Returned to inventory: <b>${esc(c.returnedChildRoll)}</b>${c.returnReason?' · '+esc(c.returnReason):''}`:''}</div></div>`).join(''):'<div class="empty">No cutting records yet.</div>';
- const ram=load(RAMDB);if($('ramList'))$('ramList').innerHTML=ram.length?ram.map(x=>`<div class="ramCard"><b>${esc(String(x.ramNo||'').replace(/^RAM-/i,'REM-'))}</b> · ${esc(x.collection||'')} ${esc(x.colour||'')}<div class="meta">${esc(x.width||'12')} × ${feetLabel(x.length)} · Source ${esc(x.sourceRoll)} · Lot ${esc(x.lot||'—')} · ${esc(x.location||'Store')}</div></div>`).join(''):'<div class="empty">No REM records yet.</div>';
+ renderCuttingLog();
+ renderRemnantArchive();
+}
+function renderCuttingLog(){
+ if(window.RUNLU_CLOUD_ONLY&&cloudOnlySnapshot?.status!=='ready')return;
+ const query=$('cuttingLogFilter')?.value.trim(),matches=warehouseSearch(query);
+ const cuts=cuttingRecords().filter(x=>cutSearchMatches(x,matches));if($('cuttingLogList'))$('cuttingLogList').innerHTML=cuts.length?(query?cuts:cuts.slice(0,100)).map(c=>`<div class="item"><div class="name">Roll ${esc(c.roll)} — Requested ${feetLabel(c.requestedCutLength??c.cutLength)}${c.actualCutLength?` · Actual ${feetLabel(c.actualCutLength)}`:''}${c.returnedToStock?' · RETURNED AS '+esc(c.returnedChildRoll):''}</div><div class="meta">${esc(c.date)} ${esc(c.time||'')} · ${esc(c.collection||'')} ${esc(c.colour||'')} · PO ${esc(c.po||'—')}${c.allowanceInches?` · ${c.allowanceInches}″ allowance`:''}<br>${feetLabel(c.beforeLength)} → <b>${feetLabel(c.remainingLength)} remaining</b> · ${esc(c.operator||'')}${c.returnedToStock?`<br>Returned to inventory: <b>${esc(c.returnedChildRoll)}</b>${c.returnReason?' · '+esc(c.returnReason):''}`:''}</div></div>`).join(''):'<div class="empty">No matching cutting records.</div>';
+}
+function renderRemnantArchive(){
+ if(window.RUNLU_CLOUD_ONLY&&cloudOnlySnapshot?.status!=='ready')return;
+ const matches=warehouseSearch($('remnantFilter')?.value);
+ const ram=load(RAMDB).filter(x=>remnantSearchMatches(x,matches));if($('ramList'))$('ramList').innerHTML=ram.length?ram.map(x=>`<div class="ramCard"><b>${esc(remnantDisplayNo(x))}</b> · ${esc(x.collection||'')} ${esc(x.colour||'')}<div class="meta">${esc(x.width||'12')} × ${feetLabel(x.length)} · Source ${esc(x.sourceRoll)} · Lot ${esc(x.lot||'—')} · ${esc(x.location||'Store')}</div></div>`).join(''):'<div class="empty">No matching REM records.</div>';
+}
+
+function openRemnantSearchResults(){
+ $('remnantFilter').value=$('query').value;
+ showPage('carpetInventory');
+ $('remnantFilter').scrollIntoView({block:'center'});
 }
 
 function feetLabel(value){const n=Math.max(0,Number(value)||0),f=Math.floor(n),inch=Math.round((n-f)*12);return inch===12?`${f+1}'`:`${f}'${inch?inch+'"':''}`}
