@@ -34,7 +34,7 @@ function extractFunction(name){
 
 const functionNames=[
   'load','save','validateRecordSave','recordSyncId','normalizeText','normKey','loadMasters','loadInventoryRecords','inventoryRecordIdentity','historicalInventoryAlias','inventoryIdentityMatches','findInventoryRecordByIdentity',
-  'ensureOperationProductLink','operationStockQuantity','operationStockUnit','carpetTransferParts','validateOperationForImpact','applyInventoryDelta',
+  'ensureOperationProductLink','isOperationCarpetCut','operationStockQuantity','operationStockUnit','carpetTransferParts','validateOperationForImpact','applyInventoryDelta',
   'applyInventoryTransfer','updateLinkedOrder','applySingleOperationImpact'
 ];
 const exactSource=functionNames.map(extractFunction).join('\n\n');

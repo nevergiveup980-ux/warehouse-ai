@@ -53,10 +53,12 @@ STOCK_FIXTURE = [
 ]
 
 
-def main():
+def main(cut_mode=None):
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path=os.environ.get("WAREHOUSE_TEST_CHROMIUM") or None)
-        for options in ({}, pw.devices["iPhone 13"]):
+        webkit = cut_mode and os.environ.get("WAREHOUSE_CUT_ENGINE") == "webkit"
+        browser = pw.webkit.launch() if webkit else pw.chromium.launch(
+            executable_path=os.environ.get("WAREHOUSE_TEST_CHROMIUM") or None)
+        for options in ((pw.devices["iPhone 13"],) if webkit else ({}, pw.devices["iPhone 13"])):
             context = browser.new_context(service_workers="block", **options)
             rejected = []
             fail = False
@@ -150,6 +152,101 @@ def main():
                 page.locator(f'#carpetStatusFilters button[data-filter="{key}"]').click()
 
             open_inventory()
+            if cut_mode:
+                # Two rows with the SAME visible roll number; the selected cloud ID must win.
+                kind = "Sample Checkout" if cut_mode == "sample" else "Carpet Cutting"
+                start = 3.5 if cut_mode == "sample" else 50
+                records[(CARPET, "cut-other")] = carpet("cut-other", "RC9992", "Active", length=80, location="4B")
+                records[(CARPET, "cut-picked")] = carpet("cut-picked", "RC9992", "Active", length=start, location="4B")
+                history_key = ("runlu_cutting_log_v52", "older-cut")
+                history = {"dataset_key": history_key[0], "record_id": history_key[1], "version": 3,
+                           "payload": {"id": 432, "roll": "RC1234", "actualCutLength": 7.25, "allowanceInches": 3}}
+                records[history_key] = history
+                assert page.evaluate("refreshWarehouseCloud()")
+                page.evaluate("showPage('home'); newOperation('',true)")
+                page.locator("#operationType").select_option(kind)
+                expect(page.locator("#operationLineType")).to_have_value(kind)
+                expect(page.locator("#operationProductSearchWrap")).to_be_hidden()
+                expect(page.locator("#operationInventoryRecordWrap")).to_be_hidden()
+                expect(page.locator("#operationCutsWrap")).to_be_visible()
+                picker = page.locator("#operationCarpetRollPicker")
+                picked = page.evaluate("String(carpetRecords().find(r=>r._cloudRecordId==='cut-picked').id)")
+                picker.select_option(picked)
+                page.locator("#operationQty").fill("0.5" if cut_mode == "sample" else "10")
+                page.locator("#operationCuts").fill("3" if cut_mode == "sample" else "2")
+                page.locator("#operationStatus").select_option("Completed")
+                preview = page.locator("#operationCalculationPreview").inner_text()
+                assert ("3″" in preview) == (cut_mode == "carpet"), preview
+                assert ("3″" in page.locator("#operationCutsHint").inner_text()) == (cut_mode == "carpet")
+                assert ("1'6" if cut_mode == "sample" else "10'6") in preview, preview
+
+                # An apparent match by roll number alone is not authorization to deduct.
+                page.locator("#operationRoll").fill("RC9993")
+                page.locator("#operationRoll").fill("RC9992")
+                page.evaluate("saveOperation()")
+                assert not posts and "exact active carpet roll" in messages[-1], messages
+                picker.select_option(picked)
+                page.locator("#operationCuts").fill("999")
+                page.evaluate("saveOperation()")
+                assert not posts and "Not enough carpet remaining" in messages[-1], messages
+                page.locator("#operationCuts").fill("3" if cut_mode == "sample" else "2")
+
+                drop_confirmation = True
+                # A second click while the cloud request is pending cannot make another deduction.
+                page.evaluate("Promise.all([saveOperation(),saveOperation()])")
+                assert len(posts) == 1, (posts, messages)
+                confirmation = next(m for m in messages if m.startswith("Complete this operation?"))
+                assert ("3″" in confirmation) == (cut_mode == "carpet"), confirmation
+                assert preview in confirmation, (preview, confirmation)
+                assert page.evaluate("!!warehousePendingCommand")
+                assert page.evaluate("carpetRecords().find(r=>r._cloudRecordId==='cut-picked').length") == start
+                request = receipts[posts[0]]
+                assert len([c for c in request["p_changes"] if c["dataset"] == CARPET]) == 1
+                assert not any(c.get("delete") or c["dataset"] == INVENTORY for c in request["p_changes"])
+                roll_change = next(c for c in request["p_changes"] if c["dataset"] == CARPET)
+                assert roll_change["cut"] is True and roll_change["recordId"] == "cut-picked"
+                drop_confirmation = False
+                page.evaluate("retryWarehouseCommand()")
+                assert posts == [posts[0], posts[0]]
+                page.evaluate("saveOperation()")
+                assert len(posts) == 2, posts
+                amount = 1.5 if cut_mode == "sample" else 10.5
+                remaining = start - amount
+                log = [c["payload"] for c in request["p_changes"] if c["dataset"] == "runlu_cutting_log_v52"]
+                op = [c["payload"] for c in request["p_changes"] if c["dataset"] == "runlu_operations_log_v52"]
+                assert len(log) == len(op) == 1
+                assert log[0]["carpetRecordId"] == op[0]["carpetRecordId"] == "cut-picked"
+                assert log[0]["cutMode"] == op[0]["cutMode"] == cut_mode
+                assert log[0]["actualCutLength"] == op[0]["actualStockQuantity"] == amount
+                assert log[0]["remainingLength"] == roll_change["payload"]["length"] == remaining
+                assert log[0]["allowanceInches"] == op[0]["allowanceInches"] == (0 if cut_mode=="sample" else 6)
+                assert op[0]["inventoryRecordId"] == op[0]["productId"] == ""
+                assert log[0]["operationId"] == op[0]["id"]
+                assert records[(CARPET, "cut-picked")]["payload"]["length"] == remaining
+                assert records[(CARPET, "cut-other")]["payload"]["length"] == 80
+                if cut_mode == "sample":
+                    assert records[(CARPET, "cut-picked")]["payload"]["status"] == "Used Up"
+                assert page.evaluate("carpetRecords().find(r=>r._cloudRecordId==='cut-picked').length") == remaining
+                page.evaluate("showPage('carpetInventory'); renderCuttingLog()")
+                visible = page.locator("#cuttingLogList").inner_text()
+                assert ("Sample Cut" in visible) == (cut_mode == "sample"), visible
+                page.locator("#cuttingLogFilter").fill("RC9992")
+                visible = page.locator("#cuttingLogList").inner_text()
+                assert ("allowance" in visible) == (cut_mode == "carpet"), visible
+                assert records[history_key] == history and records[history_key]["version"] == 3
+                if cut_mode == "sample":
+                    assert page.evaluate("""() => {
+                      const roll = carpetRecords().find(r=>r._cloudRecordId==='cut-other');
+                      const p = operationCarpetCutPlan({type:'Sample Checkout',
+                        quantity:0.0833, numberOfCuts:3},roll);
+                      return p.consumed===0.25 && p.remaining===79.75;
+                    }""")
+                assert page.evaluate("keys=>keys.map(k=>localStorage.getItem(k))", list(OUTBOXES)) == [seed[key] for key in OUTBOXES]
+                assert not rejected, rejected
+                print(f"PASS: {cut_mode} cut on {'WebKit' if webkit else 'Chromium'} ({'mobile' if options else 'desktop'})")
+                context.close()
+                continue
+
             assert page.evaluate("loadInventoryRecords().map(r=>r.quantity)") == [12]
             for button, count in (("ACTIVE", 1), ("USEDUP", 1), ("TRANSFERRED", 1), ("ALL", 5)):
                 click_filter(button)
@@ -234,7 +331,7 @@ def main():
             assert live_roll("RC2600")[0]["measure"] == "TM"
 
             drop_confirmation = True
-            operation("Carpet Cutting", "RC2600", 10, numberOfCuts=1)
+            operation("Carpet Cutting", "RC2600", 10, numberOfCuts=1, carpetRecordId=page.evaluate("carpetRecords().find(r=>r.roll==='RC2600')._cloudRecordId"))
             assert live_roll("RC2600")[0]["length"] == 39.75, (live_roll("RC2600"), messages[-5:])
             assert page.evaluate("!!warehousePendingCommand")
             assert page.evaluate("carpetRecords().find(r=>r.roll==='RC2600').length") == 50
@@ -562,5 +659,9 @@ def search_regression():
 if __name__ == "__main__":
     if "--search-only" in sys.argv:
         search_regression()
+    elif "--sample-cut" in sys.argv:
+        main("sample")
+    elif "--carpet-cut" in sys.argv:
+        main("carpet")
     else:
         main()

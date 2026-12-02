@@ -77,3 +77,22 @@ if wait "$a"; then success=$((success+1)); fi
 if wait "$b"; then success=$((success+1)); fi
 test "$success" = 1
 printf 'PASS: duplicate roll race, request replay, atomic rollback, administrator guard, paired cut and paired measurement\n'
+
+# Sample checkout: one 6-inch piece × 3, without the normal cutting allowance.
+# All three records commit together, and resending exactly the same command is a replay.
+new_roll 10000000-0000-0000-0000-000000000020 sample-roll RC300 | grep -q confirmed
+sql -qAt -c "insert into warehouse_v7.carpet_roll(tenant_id,id,roll_number,remaining_sixteenths,version)
+ values ('10000000-0000-0000-0000-000000000000','20000000-0000-0000-0000-000000000020','RC300',9600,1);
+ update warehouse_records set payload=payload||'{\"canonicalId\":\"20000000-0000-0000-0000-000000000020\"}' where record_id='sample-roll';"
+sample_changes='[
+ {"dataset":"runlu_carpet_inventory_v52","recordId":"sample-roll","version":1,"cut":true,"payload":{"roll":"RC300","length":48.5,"measure":"CAL"}},
+ {"dataset":"runlu_cutting_log_v52","recordId":"sample-cut","version":0,"payload":{"carpetRecordId":"sample-roll","cutMode":"sample","samplePieceLength":0.5,"numberOfCuts":3,"allowanceInches":0,"actualCutLength":1.5,"beforeLength":50,"remainingLength":48.5}},
+ {"dataset":"runlu_operations_log_v52","recordId":"sample-op","version":0,"payload":{"carpetRecordId":"sample-roll","type":"Sample Checkout","cutMode":"sample","samplePieceLength":0.5,"numberOfCuts":3,"allowanceInches":0,"actualStockQuantity":1.5}}
+]'
+sample_commit() {
+ sql -qAt -c "$actor select warehouse_cloud_commit('10000000-0000-0000-0000-000000000021','$sample_changes');"
+}
+sample_commit | grep -q confirmed
+sample_commit | grep -q '"replayed": true'
+test "$(sql -qAt -c "select remaining_sixteenths||':'||version from warehouse_v7.carpet_roll where roll_number='RC300'")" = '9312:2'
+test "$(sql -qAt -c "select count(*) from warehouse_records where record_id in ('sample-cut','sample-op') and version=1 and payload->>'carpetRecordId'='sample-roll' and payload->>'allowanceInches'='0' and coalesce(payload->>'actualCutLength',payload->>'actualStockQuantity')='1.5'")" = 2

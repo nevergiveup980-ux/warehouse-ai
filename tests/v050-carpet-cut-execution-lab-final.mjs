@@ -42,6 +42,8 @@ function extractFunction(name){
 const functionNames=[
   'load','save','validateRecordSave','recordSyncId','normalizeText','normKey','carpetRollKey','cleanManufacturerRoll','findCarpetRoll','findCarpetRollForOperation',
   'carpetRecords','cuttingRecords','carpetActualCutLength','carpetCutConsumptionPlan','feetLabel','validateOperationForImpact',
+  'isOperationCarpetCut','selectedCutRoll','operationCarpetCutPlan','cutFeetLabel','operationCarpetCutSummary',
+  'isCarpetWarehouseActive','carpetExternalDestination',
   'updateLinkedOrder','applySingleOperationImpact'
 ];
 const exactSource=functionNames.map(extractFunction).join('\n\n');
@@ -126,7 +128,22 @@ function stress(n){
 function riskProbes(){
   const probes=[];
   probes.push(check('Risk detector: reconstructed retry with same operation ID can currently deduct twice',()=>{const e=boot(),x=seed(e),first=op(x,{id:700,qty:10,cuts:1});must(e.box.applySingleOperationImpact(first),'first cut failed');const once=e.localStorage.json(KEYS.CARPETDB)[0].length;const replay=op(x,{id:700,qty:10,cuts:1});const accepted=e.box.applySingleOperationImpact(replay),twice=e.localStorage.json(KEYS.CARPETDB)[0].length,logs=e.localStorage.json(KEYS.CUTDB).filter(c=>String(c.operationId)==='700').length;must(accepted===true&&twice<once&&logs===2,'reconstructed retry did not reproduce current duplicate-deduction gap');return{detected:true,once,twice,duplicateCutLogs:logs}}));
-  for(const [label,key] of [['Carpet Inventory',KEYS.CARPETDB],['Cutting History',KEYS.CUTDB],['Order link',KEYS.ODB],['Event History',KEYS.EVENTDB]])probes.push(check(`Risk detector: ${label} write failure is not transactionally rejected`,()=>{const e=boot(),x=seed(e),r=op(x,{id:710+probes.length,qty:8,cuts:1});e.localStorage.failOnce(key);const result=e.box.applySingleOperationImpact(r),carpet=e.localStorage.json(KEYS.CARPETDB)[0],cuts=e.localStorage.json(KEYS.CUTDB)||[],events=e.localStorage.json(KEYS.EVENTDB)||[];must(result===true,'production path already rejected failure; update this probe');const inconsistent=key===KEYS.CARPETDB?carpet.length===100&&cuts.length===1:key===KEYS.CUTDB?carpet.length<100&&cuts.length===0:key===KEYS.ODB?e.localStorage.json(KEYS.ODB)[0].status!=='Ready'&&carpet.length<100:key===KEYS.EVENTDB?events.length===0&&carpet.length<100:false;must(inconsistent,`failure at ${key} did not reproduce expected partial state`);return{detected:true,failedDataset:key,impactReportedSuccess:r.impactApplied===true}}));
+  probes.push(check('Carpet Inventory write failure is safely rejected before logging',()=>{
+    const e=boot(),x=seed(e),r=op(x,{id:709,qty:8,cuts:1}),before=e.localStorage.snapshot();
+    e.localStorage.failOnce(KEYS.CARPETDB);
+    must(e.box.applySingleOperationImpact(r)===false&&!r.impactApplied,'failed balance write was accepted');
+    must(JSON.stringify(e.localStorage.snapshot())===JSON.stringify(before),'rejected balance write changed data');
+    return {detected:false};
+  }));
+  for(const [label,key] of [['Cutting History',KEYS.CUTDB],['Order link',KEYS.ODB],['Event History',KEYS.EVENTDB]])probes.push(check(`Risk detector: ${label} failure may leave partial state in the legacy local-storage path`,()=>{
+    const e=boot(),x=seed(e),r=op(x,{id:710+probes.length,qty:8,cuts:1});
+    e.localStorage.failOnce(key);
+    const result=e.box.applySingleOperationImpact(r),carpet=e.localStorage.json(KEYS.CARPETDB)[0],cuts=e.localStorage.json(KEYS.CUTDB)||[],events=e.localStorage.json(KEYS.EVENTDB)||[];
+    must(result===(key!==KEYS.CUTDB),'unexpected save result for '+label);
+    const inconsistent=carpet.length<100&&(key===KEYS.CUTDB?cuts.length===0:key===KEYS.ODB?e.localStorage.json(KEYS.ODB)[0].status!=='Ready':events.length===0);
+    must(inconsistent,`failure at ${key} did not reproduce expected partial state`);
+    return {detected:true,failedDataset:key,impactReportedSuccess:r.impactApplied===true};
+  }));
   return probes;
 }
 
