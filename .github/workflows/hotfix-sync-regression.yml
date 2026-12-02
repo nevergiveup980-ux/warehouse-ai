@@ -38,6 +38,10 @@ jobs:
       - run: python -m playwright install --with-deps chromium webkit
       - run: python tests/warehouse-cloud-only-browser.py
       - run: python tests/warehouse-cloud-only-browser.py --search-only
+      - run: python tests/warehouse-cloud-only-browser.py --carpet-cut
+      - run: python tests/warehouse-cloud-only-browser.py --sample-cut
+      - run: WAREHOUSE_CUT_ENGINE=webkit python tests/warehouse-cloud-only-browser.py --carpet-cut
+      - run: WAREHOUSE_CUT_ENGINE=webkit python tests/warehouse-cloud-only-browser.py --sample-cut
   cloud-command-postgres:
     runs-on: ubuntu-latest
     permissions:
