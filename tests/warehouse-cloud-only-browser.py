@@ -1,10 +1,11 @@
 """Exercise the production entrypoint against a fake cloud with all network intercepted."""
 import json
 import os
+import sys
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 ORIGIN = "https://warehouse-isolated.test"
@@ -412,5 +413,154 @@ def main():
     print("PASS: desktop/iPhone inventory and carpet workflows, cloud acknowledgement, retry, read filters and untouched legacy storage")
 
 
+def search_regression():
+    """Compare search results on desktop Chromium and iPhone-profile WebKit, with GET-only fixtures."""
+    def row(dataset, key, **fields):
+        return {"dataset_key": dataset, "record_id": key, "version": 1,
+                "payload": fields}
+
+    products = [
+        row(PRODUCT, "master-grey", id="grey", name="Arthouse Tile", color="Slate Grey", colorCode="C-77", supplier="North Supply"),
+        row(PRODUCT, "master-blue", id="blue", name="Studio Tile", color="Blue"),
+    ]
+    stocks = [
+        row(INVENTORY, "inv-grey", id=1, masterId="grey", location="4-B", quantity=7, poNumber="PO-307"),
+        row(INVENTORY, "inv-blue", id=2, masterId="blue", location="4A", quantity=8),
+    ]
+    operation = row("runlu_operations_log_v52", "op", id=41, date="2026-12-01",
+                    status="Waiting", type="Other", customer="Example Customer",
+                    items=[{"roll": "RC2380-2", "manufacturerRoll": "MFG-122", "po": "PO-307", "colour": "Grey"}])
+    cut_dataset = "runlu_cutting_log_v52"
+    rem_dataset = "runlu_remnants_v55"
+    with sync_playwright() as pw:
+        results = {}
+        for name, options in (("chromium", {}), ("webkit", pw.devices["iPhone 13"])):
+            if name not in os.environ.get("WAREHOUSE_SEARCH_ENGINES", "chromium,webkit").split(","):
+                continue
+            browser = (pw.chromium.launch(executable_path=os.environ.get("WAREHOUSE_TEST_CHROMIUM") or None)
+                       if name == "chromium" else pw.webkit.launch())
+            context = browser.new_context(service_workers="block", **options)
+            page = context.new_page()
+            page.set_default_timeout(10000)
+            writes, read_keys, observed, errors = [], set(), {}, []
+            rows = []
+            for i, colour, rack in ((1, "Grey", "4B"), (2, "Grey", "4A"), (3, "Blue", "4A")):
+                rows.append(carpet(f"roll-{i}", f"RC2380-{i}", "Active", collection="Arthouse",
+                                   colour=colour, location=rack, manufacturerRoll=f"MF-{430+i}", lot=f"D-{120+i}"))
+            rows += [carpet("historical-alias", "RC8999", "Active", sourceRoll="RC2380-1", location="4C"),
+                     carpet("status-control", "RC8888", "Used Up", location="4B"),
+                     *products, *stocks, operation]
+            # These database names are taken from the real app, not default test mocks.
+            rows += [row(cut_dataset, "cut-zzz-match", id=81, roll="RC2380-3", collection="Arthouse", colour="Blue", po="PO-401")]
+            rows += [row(cut_dataset, f"cut-other-{i:03}", id=i+100, roll="RC8000", collection="Other") for i in range(105)]
+            rows += [row(rem_dataset, "rem-match", id=91, ramNo="RAM-2380-1-01", sourceRoll="RC2380-1",
+                         collection="Arthouse", colour="Grey", po="PO-402", location="Store")]
+            rows += [row(rem_dataset, "rem-other", id=92, ramNo="REM-8999-01", collection="Other")]
+
+            def intercept(route):
+                request = route.request
+                url = urlparse(request.url)
+                if url.hostname == urlparse(ORIGIN).hostname:
+                    file = (ROOT / (url.path.lstrip("/") or "index.html")).resolve()
+                    if file.is_relative_to(ROOT) and file.is_file():
+                        return route.fulfill(path=file)
+                if url.hostname == "ekrnknlawekeoszzkamd.supabase.co":
+                    if request.method == "GET" and url.path == "/rest/v1/warehouse_records":
+                        offset = int(parse_qs(url.query)["offset"][0])
+                        # Last position forces the matching cut beyond the normal 100-row display cap.
+                        sorted_rows = sorted(rows, key=lambda x: (x["dataset_key"], x["record_id"]))
+                        read_keys.add(offset)
+                        return route.fulfill(json=sorted_rows[offset:offset + 19])
+                    if request.method in ("POST", "PATCH", "PUT", "DELETE"):
+                        writes.append((request.method, url.path))
+                return route.abort()
+
+            context.route("**/*", intercept)
+            session = json.dumps({"access_token": "test", "expires_at": 4102444800,
+                                  "user": {"id": "fake", "email": "nevergiveup980@gmail.com"}})
+            context.add_init_script(f"""if(location.origin==={json.dumps(ORIGIN)}){{
+                localStorage.setItem('runlu_cloud_session_v54',{json.dumps(session)});
+                for(const key of {json.dumps(OUTBOXES)})localStorage.setItem(key,'[]');
+            }}""")
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.goto(ORIGIN, wait_until="load")
+            page.wait_for_function("cloudOnlySnapshot.status==='ready'")
+            page.evaluate("accessHideGate(); showPage('carpetInventory'); setCarpetQuickFilter('ALL'); setCarpetView('list')")
+            def rolls(selector):
+                return sorted(page.locator(selector).all_text_contents())
+            cases = {"2380": [1,2,3], "RC2380": [1,2,3], "2380-1": [1], "2380-2": [2],
+                     "2380-3": [3], "rC 2380–2": [2], "rc_2380/3": [3],
+                     "arthouse": [1,2,3], "gREY": [1,2], "mf 431": [1], "d 122": [2]}
+            for query, ids in cases.items():
+                page.locator("#carpetFilter").fill(query)
+                assert rolls("#carpetInventoryList .rollCell button") == [f"RC2380-{i}" for i in ids], query
+            page.locator('#carpetStatusFilters [data-filter="USEDUP"]').click()
+            page.locator("#carpetFilter").fill("2380")
+            assert not rolls("#carpetInventoryList .rollCell button")
+            page.locator('#carpetStatusFilters [data-filter="ACTIVE"]').click()
+            page.locator("#carpetRackFilters button").filter(has_text="4B").click()
+            assert rolls("#carpetInventoryList .rollCell button") == ["RC2380-1"]
+            page.locator("#carpetFilter").fill("   ")
+            assert rolls("#carpetInventoryList .rollCell button") == ["RC2380-1"]
+            page.locator('#carpetStatusFilters [data-filter="ALL"]').click()
+            expect(page.locator("#carpetInventoryList .rollCell button")).to_have_count(5)
+
+            def check(input_id, rows_selector, query, n, includes=""):
+                page.locator("#"+input_id).fill(query)
+                expect(page.locator(rows_selector)).to_have_count(n)
+                strings = rolls(rows_selector)
+                assert len(strings) == n and (not includes or any(includes in s for s in strings)), (input_id, query, strings)
+                observed[(input_id,query)] = strings
+
+            check("cuttingLogFilter", "#cuttingLogList .name", "", 100)
+            check("cuttingLogFilter", "#cuttingLogList .name", "2380 3", 1, "RC2380-3")
+            check("cuttingLogFilter", "#cuttingLogList .name", "po 401", 1)
+            check("remnantFilter", "#ramList .ramCard b", "rem_2380–1/01", 1, "REM-2380-1-01")
+            check("remnantFilter", "#ramList .ramCard b", "po 402", 1)
+            check("remnantFilter", "#ramList .ramCard b", "", 2)
+            page.evaluate("showPage('products')")
+            check("productsFilter", "#productsList .productName", "sUpPLy", 1, "Arthouse")
+            check("productsFilter", "#productsList .productName", "c 77", 1)
+            check("productsFilter", "#productsList .productName", "", 2)
+            page.evaluate("showPage('inventory')")
+            check("inventoryFilter", "#inventoryList .compactTitle", "po 307", 1, "Slate Grey")
+            check("inventoryFilter", "#inventoryList .compactTitle", "4 b", 1)
+            check("inventoryFilter", "#inventoryList .compactTitle", "", 2)
+            page.evaluate("showPage('operations')")
+            check("operationsFilter", "#operationsDaysList .dailyRecord .count", "mfG 122", 1)
+            check("operationsFilter", "#operationsDaysList .dailyRecord .count", "2380-3", 0)
+            check("operationsFilter", "#operationsDaysList .dailyRecord .count", "customer", 1)
+            page.locator("#operationsDaysList .dailyRecord").click()
+            assert "1 Total" in page.locator("#operationsDaySummary").inner_text()
+            page.locator("#opsFilterCompleted").click()
+            assert not page.locator("#operationsDayRows tr .status").count()
+            page.evaluate("showPage('search')")
+            for query, ids in cases.items():
+                selector = "#searchList .searchGroup"
+                page.locator("#query").fill(query)
+                group = page.locator(selector).filter(has=page.locator(".searchGroupTitle").get_by_text("Carpet Inventory", exact=False))
+                matched = sorted(b.split(" · ")[0] for b in group.locator(".globalResult b").all_text_contents())
+                assert matched == [f"Roll RC2380-{i}" for i in ids], (query, matched)
+                observed[("global",query)] = matched
+            page.locator("#query").fill("rem 2380-1-01")
+            page.get_by_role("button", name="REM-2380-1-01", exact=False).click()
+            assert rolls("#ramList .ramCard b") == ["REM-2380-1-01"]
+            page.evaluate("showPage('search')")
+            page.locator("#query").fill("")
+            assert not page.locator("#searchList .globalResult").count()
+            assert len(read_keys) > 1 and not writes and not errors, (read_keys, writes, errors)
+            assert page.evaluate("keys=>keys.map(k=>localStorage.getItem(k))", list(OUTBOXES)) == ["[]","[]"]
+            results[name] = observed
+            print(f"PASS: {name}, all seven search surfaces and no cloud writes")
+            browser.close()
+        assert results
+        if len(results) == 2:
+            assert results["chromium"] == results["webkit"]
+            print("PASS: identical Chromium and WebKit results")
+
+
 if __name__ == "__main__":
-    main()
+    if "--search-only" in sys.argv:
+        search_regression()
+    else:
+        main()
