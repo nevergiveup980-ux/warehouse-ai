@@ -53,7 +53,7 @@ STOCK_FIXTURE = [
 ]
 
 
-def main(cut_mode=None):
+def main(cut_mode=None, mismatched_types=False):
     with sync_playwright() as pw:
         webkit = cut_mode and os.environ.get("WAREHOUSE_CUT_ENGINE") == "webkit"
         browser = pw.webkit.launch() if webkit else pw.chromium.launch(
@@ -67,10 +67,11 @@ def main(cut_mode=None):
             fail_read_after_write = False
             receipts = {}
             posts = []
+            cut_read_snapshot = []
             records = {(row["dataset_key"], row["record_id"]): dict(row) for row in ROWS}
 
             def intercept(route):
-                nonlocal fail
+                nonlocal fail, cut_read_snapshot
                 request = route.request
                 url = urlparse(request.url)
                 if url.hostname == "warehouse-isolated.test":
@@ -83,6 +84,11 @@ def main(cut_mode=None):
                             return route.fulfill(status=503, json={"message": "synthetic outage"})
                         offset = int(parse_qs(url.query)["offset"][0])
                         live = [row for _, row in sorted(records.items()) if not row.get("deleted")]
+                        if cut_mode:
+                            # Keep a paginated fixture read consistent if a cut commits mid-refresh.
+                            if offset == 0:
+                                cut_read_snapshot = live
+                            live = cut_read_snapshot
                         return route.fulfill(json=live[offset:offset + 2])
                     if request.method == "POST" and url.path == "/rest/v1/rpc/warehouse_cloud_commit":
                         body = request.post_data_json
@@ -146,7 +152,7 @@ def main(cut_mode=None):
                 page.locator("#carpetTotalBanner").get_by_text("5", exact=True).first.wait_for()
 
             def shown(n):
-                assert f"{n} roll(s) shown" in page.locator("#carpetCount").inner_text()
+                expect(page.locator("#carpetCount")).to_contain_text(f"{n} roll(s) shown")
 
             def click_filter(key):
                 page.locator(f'#carpetStatusFilters button[data-filter="{key}"]').click()
@@ -155,9 +161,9 @@ def main(cut_mode=None):
             if cut_mode:
                 # Two rows with the SAME visible roll number; the selected cloud ID must win.
                 kind = "Sample Checkout" if cut_mode == "sample" else "Carpet Cutting"
-                start = 3.5 if cut_mode == "sample" else 50
+                start = 131 if mismatched_types else (3.5 if cut_mode == "sample" else 50)
                 records[(CARPET, "cut-other")] = carpet("cut-other", "RC9992", "Active", length=80, location="4B")
-                records[(CARPET, "cut-picked")] = carpet("cut-picked", "RC9992", "Active", length=start, location="4B")
+                records[(CARPET, "cut-picked")] = carpet("cut-picked", "RC9992", "Active", length=start, location="7C")
                 history_key = ("runlu_cutting_log_v52", "older-cut")
                 history = {"dataset_key": history_key[0], "record_id": history_key[1], "version": 3,
                            "payload": {"id": 432, "roll": "RC1234", "actualCutLength": 7.25, "allowanceInches": 3}}
@@ -169,13 +175,34 @@ def main(cut_mode=None):
                 expect(page.locator("#operationProductSearchWrap")).to_be_hidden()
                 expect(page.locator("#operationInventoryRecordWrap")).to_be_hidden()
                 expect(page.locator("#operationCutsWrap")).to_be_visible()
+                if mismatched_types:
+                    page.locator("#operationInventoryMode").select_option("Stock")
+                    page.locator("#operationLineType").select_option("Carpet Cutting")
+                    expect(page.locator("#operationLineType")).to_have_value(kind)
                 picker = page.locator("#operationCarpetRollPicker")
                 picked = page.evaluate("String(carpetRecords().find(r=>r._cloudRecordId==='cut-picked').id)")
                 picker.select_option(picked)
-                page.locator("#operationQty").fill("0.5" if cut_mode == "sample" else "10")
-                page.locator("#operationCuts").fill("3" if cut_mode == "sample" else "2")
+                cut_count = "1" if mismatched_types else ("3" if cut_mode == "sample" else "2")
+                page.locator("#operationQty").fill("1" if mismatched_types else ("0.5" if cut_mode == "sample" else "10"))
+                if mismatched_types:
+                    page.locator("#operationInches").fill("6")
+                page.locator("#operationCuts").fill(cut_count)
                 page.locator("#operationStatus").select_option("Completed")
+                if mismatched_types:
+                    # Simulate stale form state arriving without a change event.
+                    page.evaluate("""() => {
+                      $('operationLineType').value = 'Carpet Cutting';
+                      $('operationProduct').dataset.productId = 'stock-master';
+                      updateOperationCalculationPreview();
+                    }""")
                 preview = page.locator("#operationCalculationPreview").inner_text()
+                if mismatched_types:
+                    assert "131'" in preview and "129'6" in preview, preview
+                    assert page.evaluate("""() => {
+                      const item = operationItemFromForm(true);
+                      return item.type === 'Sample Checkout' && item.requestedQuantity === 1.5
+                        && item.allowanceInches === 0 && !item.productId && !item.inventoryRecordId;
+                    }""")
                 assert ("3″" in preview) == (cut_mode == "carpet"), preview
                 assert ("3″" in page.locator("#operationCutsHint").inner_text()) == (cut_mode == "carpet")
                 assert ("1'6" if cut_mode == "sample" else "10'6") in preview, preview
@@ -189,8 +216,10 @@ def main(cut_mode=None):
                 page.locator("#operationCuts").fill("999")
                 page.evaluate("saveOperation()")
                 assert not posts and "Not enough carpet remaining" in messages[-1], messages
-                page.locator("#operationCuts").fill("3" if cut_mode == "sample" else "2")
+                page.locator("#operationCuts").fill(cut_count)
 
+                if mismatched_types:
+                    page.evaluate("$('operationLineType').value = 'Carpet Cutting'")
                 drop_confirmation = True
                 # A second click while the cloud request is pending cannot make another deduction.
                 page.evaluate("Promise.all([saveOperation(),saveOperation()])")
@@ -225,10 +254,25 @@ def main(cut_mode=None):
                 assert records[(CARPET, "cut-picked")]["payload"]["length"] == remaining
                 assert records[(CARPET, "cut-other")]["payload"]["length"] == 80
                 if cut_mode == "sample":
-                    assert records[(CARPET, "cut-picked")]["payload"]["status"] == "Used Up"
+                    assert op[0]["type"] == "Sample Checkout"
+                    assert op[0]["fullRollConsumed"] is False
+                    assert records[(CARPET, "cut-picked")]["payload"]["status"] == "Active"
                 assert page.evaluate("carpetRecords().find(r=>r._cloudRecordId==='cut-picked').length") == remaining
+                if mismatched_types:
+                    page.evaluate("renderOperationsDay()")
+                    operations = page.locator("#operationsDay").inner_text()
+                    assert "Sample Checkout" in operations and "1'6\" actual" in operations, operations
+                    assert page.evaluate("""() => {
+                      const item = {type:'Sample Checkout', inventoryMode:'Stock', quantity:1,
+                        unit:'Each', productId:'fixture-product', inventoryRecordId:'stock',
+                        location:'4B', toLocation:'Store Samples'};
+                      return !isOperationCarpetCut(item.type,item) &&
+                        validateOperationForImpact(item) === '';
+                    }""")
                 page.evaluate("showPage('carpetInventory'); renderCuttingLog()")
-                visible = page.locator("#cuttingLogList").inner_text()
+                cutting_log = page.locator("#cuttingLogList")
+                expect(cutting_log).to_contain_text("Roll RC9992")
+                visible = cutting_log.inner_text()
                 assert ("Sample Cut" in visible) == (cut_mode == "sample"), visible
                 page.locator("#cuttingLogFilter").fill("RC9992")
                 visible = page.locator("#cuttingLogList").inner_text()
@@ -243,7 +287,8 @@ def main(cut_mode=None):
                     }""")
                 assert page.evaluate("keys=>keys.map(k=>localStorage.getItem(k))", list(OUTBOXES)) == [seed[key] for key in OUTBOXES]
                 assert not rejected, rejected
-                print(f"PASS: {cut_mode} cut on {'WebKit' if webkit else 'Chromium'} ({'mobile' if options else 'desktop'})")
+                scenario = "Sample Checkout with Carpet Cut item type" if mismatched_types else f"{cut_mode} cut"
+                print(f"PASS: {scenario} on {'WebKit' if webkit else 'Chromium'} ({'mobile' if options else 'desktop'})")
                 context.close()
                 continue
 
@@ -659,6 +704,8 @@ def search_regression():
 if __name__ == "__main__":
     if "--search-only" in sys.argv:
         search_regression()
+    elif "--sample-checkout-mismatch" in sys.argv:
+        main("sample", mismatched_types=True)
     elif "--sample-cut" in sys.argv:
         main("sample")
     elif "--carpet-cut" in sys.argv:
