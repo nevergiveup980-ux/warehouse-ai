@@ -1184,6 +1184,7 @@ img,video,canvas,svg{max-width:100%}
 
 <script>window.RUNLU_CLOUD_ONLY=true</script>
 <script src="qrcode-core.js?runlu-core=1"></script>
+<script src="installer-return-cloud.js"></script>
 <script src="warehouse-cloud-only.js?r=cloud-only-129"></script>
 <script src="v8-compat.js?r=cloud-only-1"></script>
 <script src="tesseract.min.js"></script>
@@ -4608,8 +4609,30 @@ function renderCarpetLabels(){const l=carpetLabelById($('labelLeft').value),r=ca
 function printCarpetLabels(){if(!carpetLabelById($('labelLeft').value)||!carpetLabelById($('labelRight').value)){alert('Live cloud labels are not ready. Printing is blocked to avoid outdated roll numbers.');return}renderCarpetLabels();document.body.classList.add('printingCarpetLabels');const done=()=>document.body.classList.remove('printingCarpetLabels');window.addEventListener('afterprint',done,{once:true});setTimeout(()=>window.print(),80);setTimeout(done,30000)}
 function downloadCarpetLabelsWord(){if(!carpetLabelById($('labelLeft').value)||!carpetLabelById($('labelRight').value)){alert('Live cloud labels are not ready. Download is blocked to avoid outdated roll numbers.');return}renderCarpetLabels();const content=$('carpetLabelPreview').innerHTML,css=`@page{size:11in 8.5in;margin:.25in}body{font-family:Arial,sans-serif}.labelPage{width:10.5in;height:8in;display:table;page-break-after:always}.carpetTag{display:table-cell;width:50%;padding:.34in .45in;text-align:center;vertical-align:top;border-right:1px dashed #aaa;position:relative}.carpetTag:before{content:"";position:absolute;inset:.16in;border:1.4px solid #222;border-radius:16px}.tagRoll{font-size:46pt;font-weight:bold;margin-top:5pt}.tagProduct{font-size:21pt;font-weight:bold;margin-top:14pt}.tagColour{font-size:29pt;font-weight:bold;margin-top:12pt;padding:8pt 2pt;border-top:1px solid #555;border-bottom:1px solid #555}.tagMeta{font-size:15pt;line-height:1.5;margin-top:14pt}.tagMfgRoll{font-size:26pt;font-weight:900;letter-spacing:.035em}.tagQR{position:absolute;left:50%;transform:translateX(-50%);bottom:22pt}.tagQR img{width:74pt;height:74pt}.tagScan{position:absolute;left:50%;transform:translateX(-50%);bottom:7pt;width:150pt;font-size:7pt;font-weight:bold;letter-spacing:1pt}.tagBack .tagQR{left:auto;right:20pt;transform:none}.tagOriginal{font-size:14pt;font-weight:bold;margin:12pt}.cutTable{width:100%;border-collapse:collapse;font-size:8pt}.cutTable th,.cutTable td{border:1px solid #111;height:28pt}`;const html=`<!doctype html><html><head><meta charset="utf-8"><style>${css}</style></head><body>${content}</body></html>`,blob=new Blob(['\ufeff',html],{type:'application/msword'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`Runlu_Carpet_Tags_${$('labelLeft').selectedOptions[0].text.split(' — ')[0]}_${$('labelRight').selectedOptions[0].text.split(' — ')[0]}.doc`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1500)}
 function exportCarpetCSV(){const headers=['Roll','Product','Colour','Current Feet','Location','Measure','Status','LOT','Width','Original Feet','Manufacturer Roll','Review Note','Updated At'],rows=carpetRecords().map(x=>[x.roll,x.collection,x.colour,x.length,x.location,x.measure,x.status,x.lot,x.width,x.originalLength,x.manufacturerRoll,x.reviewNote,x.updatedAt]);const csv=[headers,...rows].map(r=>r.map(v=>`"${String(v??'').replace(/"/g,'""')}"`).join(',')).join('\r\n'),blob=new Blob(['\ufeff',csv],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`Runlu_Carpet_Inventory_${todayISO()}.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+let returnQRBusy=false;
+async function openCloudReturnQR(id){
+ if(returnQRBusy)return;
+ returnQRBusy=true;
+ const panel=document.createElement('section');panel.id='wo2ReturnQRPanel';panel.style.cssText='position:fixed;inset:0;z-index:10000;background:white;color:#14213d;overflow:auto;padding:24px';
+ document.getElementById(panel.id)?.remove();document.body.append(panel);
+ const heading=document.createElement('h2');heading.textContent='Installer Return Detail';panel.append(heading);
+ const status=document.createElement('p');status.textContent='Loading authorized return record…';panel.append(status);
+ const close=document.createElement('button');close.textContent='Close';close.onclick=()=>panel.remove();panel.append(close);
+ try{
+  const client=window.RUNLU_CREATE_RETURN_CLOUD({ensureSession:cloudEnsureSession,request:cloudRequest,headers:cloudHeaders});
+  const record=await client.lookup(id);
+  if(!record){status.textContent='Return not found in your authorized records.';return}
+  status.textContent=record.header.return_number;
+  for(const [label,key] of [['Job','job_name'],['Job number','job_number'],['PO','po_number'],['Warehouse','warehouse'],['Location','return_location']]){
+   const p=document.createElement('p');p.textContent=label+': '+(record.header[key]||'—');panel.append(p);
+  }
+  for(const item of record.items){const p=document.createElement('p');p.textContent=item.description+' | '+item.quantity+' '+item.unit+' | '+item.disposition;panel.append(p)}
+ }catch(e){status.textContent='Return lookup unavailable. Check connection and authorization.';const retry=document.createElement('button');retry.textContent='Retry';retry.onclick=()=>openCloudReturnQR(id);panel.append(retry)}
+ finally{returnQRBusy=false}
+}
 function resolveWarehouseQR(){
  const p=new URLSearchParams(location.search),roll=p.get('carpet'),inv=p.get('inventory'),product=p.get('product');
+ const returnId=p.get('return');if(returnId){openCloudReturnQR(returnId);return true}
  if(!roll&&!inv&&!product)return true;
  if(roll){const matches=carpetRecords().filter(row=>WarehouseCloudOnly.matchesRoll(row,roll));if(matches.length===1){openCarpetDetail(matches[0].id);return true}if(matches.length>1){$('carpetFilter').value=roll;setCarpetQuickFilter('ALL');showPage('carpetInventory');return true}}
  else if(inv){const record=findInventoryRecordByIdentity(loadInventoryRecords(),inv);if(record){openInventoryDetail(inventoryRecordIdentity(record));return true}}
@@ -5898,7 +5921,7 @@ safeStartupStep('renderCarpetInventory',renderCarpetInventory);
 safeStartupStep('startCloudPolling',startCloudPolling);
 safeStartupStep('trustedQRResume',()=>{
  const p=new URLSearchParams(location.search);
- if(!['carpet','inventory','product'].some(k=>p.get(k)))return;
+ if(!['carpet','inventory','product','return'].some(k=>p.get(k)))return;
  if(!cloudSession()||!accessAdminEmailAuthorized())return;
  if(!document.documentElement.classList.contains('runlu-core-entered'))accessContinueSaved();
  refreshWarehouseCloud();
