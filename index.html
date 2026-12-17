@@ -4560,9 +4560,7 @@ async function refreshWarehouseCloud(){
   renderCloudStatus();
   for(const [name,render] of Object.entries({renderDashboard,renderProducts,renderInventory,renderCarpetInventory,renderSearch,renderMap,refreshProducts,renderOpenCarpetLabels}))safeStartupStep(name,render);
   if(cloudOnlySnapshot?.status==='ready'&&!cloudOnlyDeepLinkHandled){
-   cloudOnlyDeepLinkHandled=true;
-   openCarpetFromURL();
-   openInventoryFromURL();
+   if(document.documentElement.classList.contains('runlu-core-entered')) cloudOnlyDeepLinkHandled=resolveWarehouseQR();
   }
   return cloudOnlySnapshot?.status==='ready';
  })().finally(()=>{cloudOnlyRefresh=null});
@@ -4610,6 +4608,16 @@ function renderCarpetLabels(){const l=carpetLabelById($('labelLeft').value),r=ca
 function printCarpetLabels(){if(!carpetLabelById($('labelLeft').value)||!carpetLabelById($('labelRight').value)){alert('Live cloud labels are not ready. Printing is blocked to avoid outdated roll numbers.');return}renderCarpetLabels();document.body.classList.add('printingCarpetLabels');const done=()=>document.body.classList.remove('printingCarpetLabels');window.addEventListener('afterprint',done,{once:true});setTimeout(()=>window.print(),80);setTimeout(done,30000)}
 function downloadCarpetLabelsWord(){if(!carpetLabelById($('labelLeft').value)||!carpetLabelById($('labelRight').value)){alert('Live cloud labels are not ready. Download is blocked to avoid outdated roll numbers.');return}renderCarpetLabels();const content=$('carpetLabelPreview').innerHTML,css=`@page{size:11in 8.5in;margin:.25in}body{font-family:Arial,sans-serif}.labelPage{width:10.5in;height:8in;display:table;page-break-after:always}.carpetTag{display:table-cell;width:50%;padding:.34in .45in;text-align:center;vertical-align:top;border-right:1px dashed #aaa;position:relative}.carpetTag:before{content:"";position:absolute;inset:.16in;border:1.4px solid #222;border-radius:16px}.tagRoll{font-size:46pt;font-weight:bold;margin-top:5pt}.tagProduct{font-size:21pt;font-weight:bold;margin-top:14pt}.tagColour{font-size:29pt;font-weight:bold;margin-top:12pt;padding:8pt 2pt;border-top:1px solid #555;border-bottom:1px solid #555}.tagMeta{font-size:15pt;line-height:1.5;margin-top:14pt}.tagMfgRoll{font-size:26pt;font-weight:900;letter-spacing:.035em}.tagQR{position:absolute;left:50%;transform:translateX(-50%);bottom:22pt}.tagQR img{width:74pt;height:74pt}.tagScan{position:absolute;left:50%;transform:translateX(-50%);bottom:7pt;width:150pt;font-size:7pt;font-weight:bold;letter-spacing:1pt}.tagBack .tagQR{left:auto;right:20pt;transform:none}.tagOriginal{font-size:14pt;font-weight:bold;margin:12pt}.cutTable{width:100%;border-collapse:collapse;font-size:8pt}.cutTable th,.cutTable td{border:1px solid #111;height:28pt}`;const html=`<!doctype html><html><head><meta charset="utf-8"><style>${css}</style></head><body>${content}</body></html>`,blob=new Blob(['\ufeff',html],{type:'application/msword'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`Runlu_Carpet_Tags_${$('labelLeft').selectedOptions[0].text.split(' — ')[0]}_${$('labelRight').selectedOptions[0].text.split(' — ')[0]}.doc`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1500)}
 function exportCarpetCSV(){const headers=['Roll','Product','Colour','Current Feet','Location','Measure','Status','LOT','Width','Original Feet','Manufacturer Roll','Review Note','Updated At'],rows=carpetRecords().map(x=>[x.roll,x.collection,x.colour,x.length,x.location,x.measure,x.status,x.lot,x.width,x.originalLength,x.manufacturerRoll,x.reviewNote,x.updatedAt]);const csv=[headers,...rows].map(r=>r.map(v=>`"${String(v??'').replace(/"/g,'""')}"`).join(',')).join('\r\n'),blob=new Blob(['\ufeff',csv],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`Runlu_Carpet_Inventory_${todayISO()}.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+function resolveWarehouseQR(){
+ const p=new URLSearchParams(location.search),roll=p.get('carpet'),inv=p.get('inventory'),product=p.get('product');
+ if(!roll&&!inv&&!product)return true;
+ if(roll){const matches=carpetRecords().filter(row=>WarehouseCloudOnly.matchesRoll(row,roll));if(matches.length===1){openCarpetDetail(matches[0].id);return true}if(matches.length>1){$('carpetFilter').value=roll;setCarpetQuickFilter('ALL');showPage('carpetInventory');return true}}
+ else if(inv){const record=findInventoryRecordByIdentity(loadInventoryRecords(),inv);if(record){openInventoryDetail(inventoryRecordIdentity(record));return true}}
+ else if(product&&loadMasters().some(x=>String(x.id)===String(product))){openInventoryManager(product);return true}
+ const banner=$('runluCloudRecoveryBanner'),title=$('runluCloudRecoveryTitle'),message=$('runluCloudRecoveryText'),action=$('runluCloudRecoveryAction');
+ if(banner&&title&&message){banner.classList.remove('hidden');title.textContent='QR record not found';message.textContent='No matching record in the current cloud snapshot. Retry after checking the label.';if(action){action.textContent='Retry';action.classList.remove('hidden');action.onclick=()=>refreshWarehouseCloud()}}
+ return false;
+}
 function openCarpetFromURL(){
  const roll=new URLSearchParams(location.search).get('carpet');
  if(!roll)return;
@@ -5888,6 +5896,13 @@ safeStartupStep('loadSettings',loadSettings);
 safeStartupStep('bindVoiceAssistant',bindVoiceAssistant);
 safeStartupStep('renderCarpetInventory',renderCarpetInventory);
 safeStartupStep('startCloudPolling',startCloudPolling);
+safeStartupStep('trustedQRResume',()=>{
+ const p=new URLSearchParams(location.search);
+ if(!['carpet','inventory','product'].some(k=>p.get(k)))return;
+ if(!cloudSession()||!accessAdminEmailAuthorized())return;
+ if(!document.documentElement.classList.contains('runlu-core-entered'))accessContinueSaved();
+ refreshWarehouseCloud();
+});
 </script>
 </body>
 </html>
