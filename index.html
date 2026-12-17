@@ -1185,6 +1185,7 @@ img,video,canvas,svg{max-width:100%}
 <script>window.RUNLU_CLOUD_ONLY=true</script>
 <script src="qrcode-core.js?runlu-core=1"></script>
 <script src="installer-return-cloud.js"></script>
+<script src="installer-return-save-controller.js"></script>
 <script src="warehouse-cloud-only.js?r=cloud-only-129"></script>
 <script src="v8-compat.js?r=cloud-only-1"></script>
 <script src="tesseract.min.js"></script>
@@ -4609,6 +4610,32 @@ function renderCarpetLabels(){const l=carpetLabelById($('labelLeft').value),r=ca
 function printCarpetLabels(){if(!carpetLabelById($('labelLeft').value)||!carpetLabelById($('labelRight').value)){alert('Live cloud labels are not ready. Printing is blocked to avoid outdated roll numbers.');return}renderCarpetLabels();document.body.classList.add('printingCarpetLabels');const done=()=>document.body.classList.remove('printingCarpetLabels');window.addEventListener('afterprint',done,{once:true});setTimeout(()=>window.print(),80);setTimeout(done,30000)}
 function downloadCarpetLabelsWord(){if(!carpetLabelById($('labelLeft').value)||!carpetLabelById($('labelRight').value)){alert('Live cloud labels are not ready. Download is blocked to avoid outdated roll numbers.');return}renderCarpetLabels();const content=$('carpetLabelPreview').innerHTML,css=`@page{size:11in 8.5in;margin:.25in}body{font-family:Arial,sans-serif}.labelPage{width:10.5in;height:8in;display:table;page-break-after:always}.carpetTag{display:table-cell;width:50%;padding:.34in .45in;text-align:center;vertical-align:top;border-right:1px dashed #aaa;position:relative}.carpetTag:before{content:"";position:absolute;inset:.16in;border:1.4px solid #222;border-radius:16px}.tagRoll{font-size:46pt;font-weight:bold;margin-top:5pt}.tagProduct{font-size:21pt;font-weight:bold;margin-top:14pt}.tagColour{font-size:29pt;font-weight:bold;margin-top:12pt;padding:8pt 2pt;border-top:1px solid #555;border-bottom:1px solid #555}.tagMeta{font-size:15pt;line-height:1.5;margin-top:14pt}.tagMfgRoll{font-size:26pt;font-weight:900;letter-spacing:.035em}.tagQR{position:absolute;left:50%;transform:translateX(-50%);bottom:22pt}.tagQR img{width:74pt;height:74pt}.tagScan{position:absolute;left:50%;transform:translateX(-50%);bottom:7pt;width:150pt;font-size:7pt;font-weight:bold;letter-spacing:1pt}.tagBack .tagQR{left:auto;right:20pt;transform:none}.tagOriginal{font-size:14pt;font-weight:bold;margin:12pt}.cutTable{width:100%;border-collapse:collapse;font-size:8pt}.cutTable th,.cutTable td{border:1px solid #111;height:28pt}`;const html=`<!doctype html><html><head><meta charset="utf-8"><style>${css}</style></head><body>${content}</body></html>`,blob=new Blob(['\ufeff',html],{type:'application/msword'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`Runlu_Carpet_Tags_${$('labelLeft').selectedOptions[0].text.split(' — ')[0]}_${$('labelRight').selectedOptions[0].text.split(' — ')[0]}.doc`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1500)}
 function exportCarpetCSV(){const headers=['Roll','Product','Colour','Current Feet','Location','Measure','Status','LOT','Width','Original Feet','Manufacturer Roll','Review Note','Updated At'],rows=carpetRecords().map(x=>[x.roll,x.collection,x.colour,x.length,x.location,x.measure,x.status,x.lot,x.width,x.originalLength,x.manufacturerRoll,x.reviewNote,x.updatedAt]);const csv=[headers,...rows].map(r=>r.map(v=>`"${String(v??'').replace(/"/g,'""')}"`).join(',')).join('\r\n'),blob=new Blob(['\ufeff',csv],{type:'text/csv;charset=utf-8'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`Runlu_Carpet_Inventory_${todayISO()}.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+// Isolated registration UI: deliberately not linked to existing stock-return operation.
+function openWO2ReturnRegistration(){
+ if(document.getElementById('wo2RegisterPanel'))return;
+ const panel=document.createElement('section');panel.id='wo2RegisterPanel';panel.style.cssText='position:fixed;inset:0;z-index:10001;background:white;color:#14213d;overflow:auto;padding:24px';
+ const title=document.createElement('h2');title.textContent='Installer Return — Cloud Preview';panel.append(title);
+ const form=document.createElement('form');panel.append(form);
+ const fields={};for(const [key,label] of [['job_name','Job name'],['job_number','Job number'],['po_number','PO'],['installer_name','Installer'],['sales_rep','Sales rep'],['received_date','Received date'],['warehouse','Warehouse'],['return_location','Location']]){
+ const l=document.createElement('label');l.style.display='block';l.textContent=label;const i=document.createElement('input');i.required=key!=='po_number';i.type=key==='received_date'?'date':'text';l.append(i);form.append(l);fields[key]=i}
+ const rows=document.createElement('div');form.append(rows);
+ function add(){const row=document.createElement('div');for(const key of ['description','quantity','unit','condition']){const i=document.createElement('input');i.name=key;i.placeholder=key;i.required=key!=='condition';if(key==='quantity'){i.type='number';i.min='0.000001';i.step='any'}row.append(i)}rows.append(row)}
+ add();const addButton=document.createElement('button');addButton.type='button';addButton.textContent='Add material';addButton.onclick=add;form.append(addButton);
+ const save=document.createElement('button');save.textContent='Save test return';form.append(save);
+ const status=document.createElement('p');status.setAttribute('role','status');panel.append(status);
+ const close=document.createElement('button');close.textContent='Close';close.onclick=()=>{if(confirm('Close this preview and discard unsaved form?'))panel.remove()};panel.append(close);
+ const client=window.RUNLU_CREATE_RETURN_CLOUD({ensureSession:cloudEnsureSession,request:cloudRequest,headers:cloudHeaders});
+ const controller=window.RUNLU_CREATE_RETURN_SAVE(client);
+ form.onsubmit=async e=>{e.preventDefault();save.disabled=true;addButton.disabled=true;close.disabled=true;
+ const header=Object.fromEntries(Object.entries(fields).map(([k,i])=>[k,i.value.trim()]));
+ const items=Array.from(rows.children,row=>Object.fromEntries(Array.from(row.querySelectorAll('input'),i=>[i.name,i.value.trim()])));
+ try{const id=await controller.save(header,items);status.textContent='Confirmed: '+id;for(const i of form.querySelectorAll('input'))i.disabled=true;
+ const link=document.createElement('a');link.href=controller.labelURL(location.origin);link.textContent='Open confirmed return';panel.append(link)}
+ catch(err){status.textContent='Save not confirmed. Form retained. Do not submit again.';const check=document.createElement('button');check.textContent='Check cloud record';check.onclick=async()=>{try{const record=await controller.inspect();status.textContent=record?'Record exists. Manual verification required before printing.':'Record not found. Manual recovery required.'}catch(e){status.textContent='Lookup unavailable. Keep this form open.'}};panel.append(check)}
+ finally{close.disabled=false}
+ };
+ document.body.append(panel);
+}
 let returnQRBusy=false;
 async function openCloudReturnQR(id){
  if(returnQRBusy)return;
