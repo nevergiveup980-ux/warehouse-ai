@@ -4626,12 +4626,25 @@ function openWO2ReturnRegistration(){
  const close=document.createElement('button');close.textContent='Close';close.onclick=()=>{if(confirm('Close this preview and discard unsaved form?'))panel.remove()};panel.append(close);
  const client=window.RUNLU_CREATE_RETURN_CLOUD({ensureSession:cloudEnsureSession,request:cloudRequest,headers:cloudHeaders});
  const controller=window.RUNLU_CREATE_RETURN_SAVE(client);
+ function offerLabel(){
+  const url=controller.labelURL(location.origin);
+  const button=document.createElement('button');button.type='button';button.textContent='Print confirmed preview QR label';
+  button.onclick=()=>{
+   const qr=qrcode(0,'M');qr.addData(url);qr.make();
+   const w=window.open('','_blank');if(!w){status.textContent='Allow pop-ups to print label.';return}
+   const d=w.document;d.title='Return QR label';
+   for(const value of ['PREVIEW — NOT FOR PRODUCTION','INSTALLER RETURN — NOT AVAILABLE STOCK',controller.state().id,'Job: '+fields.job_number.value,'Location: '+fields.warehouse.value+' / '+fields.return_location.value]){
+    const p=d.createElement('p');p.textContent=value;d.body.append(p)}
+   const img=d.createElement('img');img.alt='Return QR';img.onload=()=>{w.focus();w.print()};img.src=qr.createDataURL(5,4);d.body.append(img);
+  };panel.append(button);
+ }
+
  form.onsubmit=async e=>{e.preventDefault();save.disabled=true;addButton.disabled=true;close.disabled=true;
  const header=Object.fromEntries(Object.entries(fields).map(([k,i])=>[k,i.value.trim()]));
  const items=Array.from(rows.children,row=>Object.fromEntries(Array.from(row.querySelectorAll('input'),i=>[i.name,i.value.trim()])));
  try{const id=await controller.save(header,items);status.textContent='Confirmed: '+id;for(const i of form.querySelectorAll('input'))i.disabled=true;
- const link=document.createElement('a');link.href=controller.labelURL(location.origin);link.textContent='Open confirmed return';panel.append(link)}
- catch(err){status.textContent='Save not confirmed. Form retained. Do not submit again.';const check=document.createElement('button');check.textContent='Check cloud record';check.onclick=async()=>{try{const recovered=await controller.recover();status.textContent=recovered?'Cloud record verified. Label link restored.':'Record not found. Manual recovery required.';if(recovered){check.disabled=true;for(const i of form.querySelectorAll('input'))i.disabled=true;const link=document.createElement('a');link.href=controller.labelURL(location.origin);link.textContent='Open confirmed return';panel.append(link)}}catch(e){status.textContent='Lookup unavailable. Keep this form open.'}};panel.append(check)}
+ const link=document.createElement('a');link.href=controller.labelURL(location.origin);link.textContent='Open confirmed return';panel.append(link);offerLabel()}
+ catch(err){status.textContent='Save not confirmed. Form retained. Do not submit again.';const check=document.createElement('button');check.textContent='Check cloud record';check.onclick=async()=>{try{const recovered=await controller.recover();status.textContent=recovered?'Cloud record verified. Label link restored.':'Record not found. Manual recovery required.';if(recovered){check.disabled=true;for(const i of form.querySelectorAll('input'))i.disabled=true;const link=document.createElement('a');link.href=controller.labelURL(location.origin);link.textContent='Open confirmed return';panel.append(link);offerLabel()}}catch(e){status.textContent='Lookup unavailable. Keep this form open.'}};panel.append(check)}
  finally{close.disabled=false}
  };
  document.body.append(panel);
