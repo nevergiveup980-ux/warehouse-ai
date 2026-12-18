@@ -17,7 +17,22 @@ root.RUNLU_CREATE_RETURN_SAVE=function(client,newId=()=>crypto.randomUUID()){
    finally{busy=false}
   },
   async inspect(){if(!draft||busy)throw Error('No available draft');return client.lookup(draft.id)},
-  labelURL(origin){if(!confirmed||!draft)throw Error('Save not confirmed');return client.labelURL(draft.id,origin)},
+  async recover(){
+   if(!draft||busy||!uncertain)throw Error('No uncertain draft');
+   busy=true;
+   try{
+    const record=await client.lookup(draft.id);
+    if(!record)return false;
+    const expected=JSON.parse(draft.payload);
+    const norm=v=>String(v??'').trim();
+    const keys=['job_name','job_number','po_number','installer_name','sales_rep','received_date','warehouse','return_location','notes'];
+    if(keys.some(k=>norm(record.header[k])!==norm(expected.header[k])))throw Error('Header mismatch');
+    const lines=xs=>xs.map(x=>JSON.stringify([norm(x.description),Number(x.quantity),norm(x.unit),norm(x.condition)])).sort();
+    if(JSON.stringify(lines(record.items))!==JSON.stringify(lines(expected.items)))throw Error('Material mismatch');
+    confirmed=true;uncertain=false;return true;
+   }finally{busy=false}
+  },
+  labelURL(origin){if(!confirmed||!draft)throw Error('Save not confirmed');const url=new URL('/',origin);if(url.protocol!=='https:')throw Error('HTTPS required');url.searchParams.set('return',draft.id);return url.href},
   state(){return {id:draft?.id||null,busy,confirmed,uncertain}},
   next(){if(busy||uncertain||!confirmed)throw Error('Resolve current return first');draft=null;confirmed=false}
  });
