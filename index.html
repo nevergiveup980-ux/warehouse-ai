@@ -4631,7 +4631,7 @@ function openWO2ReturnRegistration(){
  const items=Array.from(rows.children,row=>Object.fromEntries(Array.from(row.querySelectorAll('input'),i=>[i.name,i.value.trim()])));
  try{const id=await controller.save(header,items);status.textContent='Confirmed: '+id;for(const i of form.querySelectorAll('input'))i.disabled=true;
  const link=document.createElement('a');link.href=controller.labelURL(location.origin);link.textContent='Open confirmed return';panel.append(link)}
- catch(err){status.textContent='Save not confirmed. Form retained. Do not submit again.';const check=document.createElement('button');check.textContent='Check cloud record';check.onclick=async()=>{try{const record=await controller.inspect();status.textContent=record?'Record exists. Manual verification required before printing.':'Record not found. Manual recovery required.'}catch(e){status.textContent='Lookup unavailable. Keep this form open.'}};panel.append(check)}
+ catch(err){status.textContent='Save not confirmed. Form retained. Do not submit again.';const check=document.createElement('button');check.textContent='Check cloud record';check.onclick=async()=>{try{const recovered=await controller.recover();status.textContent=recovered?'Cloud record verified. Label link restored.':'Record not found. Manual recovery required.';if(recovered){check.disabled=true;for(const i of form.querySelectorAll('input'))i.disabled=true;const link=document.createElement('a');link.href=controller.labelURL(location.origin);link.textContent='Open confirmed return';panel.append(link)}}catch(e){status.textContent='Lookup unavailable. Keep this form open.'}};panel.append(check)}
  finally{close.disabled=false}
  };
  document.body.append(panel);
